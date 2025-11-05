@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - .github/workflows/fastcad-rs.yml - 基于 GitHub Actions 的 nightly CI，执行 `cargo fmt` 与 `cargo test`
 - docs/dotnet_integration_contract.md - 定义 Rust ↔ .NET 的 FFI 契约草案
-- crates/ffi（fastcad-ffi）- 暴露 C ABI（布尔运算、点内测试、AABB 构造、OBJ/三角网格导出与 JSON 导入）并提供句柄生命周期管理
+- crates/ffi（fastcad-ffi）- 暴露 C ABI（布尔运算、点内测试、AABB 构造、OBJ/三角网格导出与 JSON/OBJ 导入）并提供句柄生命周期管理
 - crates/core/benches/mesh_io.rs - Criterion 基准覆盖 `solid_to_obj` / `solid_to_trimesh`
 - Shell::as_axis_aligned_box() - 检测轴对齐盒体的方法
 - Shell::face_loops_indices() - 面拓扑分析，返回面的轮廓与孔洞

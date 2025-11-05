@@ -1,5 +1,7 @@
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use fastcad_core::{brep::Solid, math::Point3, solid_to_obj, solid_to_trimesh, tolerance::Tolerance};
+use fastcad_core::{
+    brep::Solid, math::Point3, solid_to_obj, solid_to_trimesh, tolerance::Tolerance,
+};
 
 fn bench_mesh_exports(c: &mut Criterion) {
     let tol = Tolerance::default();

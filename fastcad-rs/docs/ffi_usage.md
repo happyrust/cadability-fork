@@ -58,6 +58,7 @@ fcdr_buffer_free(buffer);  // 必须释放
 | `fcdr_boolean` | 对两个实体执行并/交/差运算 (`FCDR_BOOLEAN_*`) |
 | `fcdr_solid_contains_point` | 点内测试（适用于轴对齐及简化壳体） |
 | `fcdr_solid_to_obj` | 导出 OBJ 文本，返回 `FcBuffer` |
+| `fcdr_solid_from_obj` | 从 OBJ 文本构造实体（支持三角面 `f` 行；其余语法暂不处理） |
 | `fcdr_solid_to_trimesh_json` | 导出三角网格 JSON（positions/normals/indices） |
 | `fcdr_solid_from_trimesh_json` | 从上述 JSON 反序列化实体（支持闭合三角面壳体；退化三角形将报错） |
 | `fcdr_version_string` | 返回以 `\0` 结尾的版本字符串（无需释放） |

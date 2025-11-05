@@ -445,6 +445,70 @@ fn solid_from_trimesh(input: TrimeshInput, tol: Tolerance) -> FfiResult<Solid> {
     Ok(solid)
 }
 
+fn parse_obj_to_trimesh(bytes: &[u8]) -> FfiResult<TrimeshInput> {
+    let text =
+        std::str::from_utf8(bytes).map_err(|err| FfiError::Serialization(err.to_string()))?;
+    let mut positions = Vec::new();
+    let mut indices = Vec::new();
+
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("v ") {
+            let mut parts = rest.split_whitespace();
+            let x = parts
+                .next()
+                .ok_or(FfiError::InvalidInput("vertex missing x"))?
+                .parse::<f64>()
+                .map_err(|_| FfiError::InvalidInput("vertex x not float"))?;
+            let y = parts
+                .next()
+                .ok_or(FfiError::InvalidInput("vertex missing y"))?
+                .parse::<f64>()
+                .map_err(|_| FfiError::InvalidInput("vertex y not float"))?;
+            let z = parts
+                .next()
+                .ok_or(FfiError::InvalidInput("vertex missing z"))?
+                .parse::<f64>()
+                .map_err(|_| FfiError::InvalidInput("vertex z not float"))?;
+            positions.push([x, y, z]);
+        } else if line.starts_with("vn ") || line.starts_with("vt ") {
+            continue;
+        } else if let Some(rest) = line.strip_prefix("f ") {
+            let tokens: Vec<&str> = rest.split_whitespace().collect();
+            if tokens.len() != 3 {
+                return Err(FfiError::InvalidInput("only triangular faces supported"));
+            }
+            let mut tri = [0usize; 3];
+            for (i, token) in tokens.iter().enumerate() {
+                let idx_str = token
+                    .split('/')
+                    .next()
+                    .ok_or(FfiError::InvalidInput("face vertex index missing"))?;
+                let idx: i64 = idx_str
+                    .parse()
+                    .map_err(|_| FfiError::InvalidInput("face index not integer"))?;
+                if idx <= 0 {
+                    return Err(FfiError::InvalidInput("face index must be positive"));
+                }
+                tri[i] = (idx as usize).saturating_sub(1);
+            }
+            indices.push(tri);
+        }
+    }
+
+    if positions.is_empty() {
+        return Err(FfiError::InvalidInput("OBJ contains no vertices"));
+    }
+    if indices.is_empty() {
+        return Err(FfiError::InvalidInput("OBJ contains no faces"));
+    }
+
+    Ok(TrimeshInput { positions, indices })
+}
+
 /// 导出实体的三角网格 JSON。
 #[no_mangle]
 pub unsafe extern "C" fn fcdr_solid_to_trimesh_json(
@@ -484,6 +548,29 @@ pub unsafe extern "C" fn fcdr_solid_from_trimesh_json(
         let slice = std::slice::from_raw_parts(data, len);
         let mesh: TrimeshInput = serde_json::from_slice(slice)
             .map_err(|err| FfiError::Serialization(err.to_string()))?;
+        let solid = solid_from_trimesh(mesh, tol.into())?;
+        Ok(insert_solid(solid))
+    })
+    .unwrap_or(0)
+}
+
+/// 从 OBJ 文本创建实体。
+#[no_mangle]
+pub unsafe extern "C" fn fcdr_solid_from_obj(
+    data: *const u8,
+    len: usize,
+    tol: FcTolerance,
+    status: *mut FcStatus,
+) -> FcSolidHandle {
+    run_with_status(status, || {
+        if len == 0 {
+            return Err(FfiError::InvalidInput("obj buffer is empty"));
+        }
+        if data.is_null() {
+            return Err(FfiError::InvalidInput("obj buffer pointer is null"));
+        }
+        let slice = std::slice::from_raw_parts(data, len);
+        let mesh = parse_obj_to_trimesh(slice)?;
         let solid = solid_from_trimesh(mesh, tol.into())?;
         Ok(insert_solid(solid))
     })
@@ -702,6 +789,62 @@ mod tests {
 
             fcdr_buffer_free(imported_buffer);
             fcdr_buffer_free(mesh_buffer);
+            fcdr_solid_free(imported);
+            fcdr_solid_free(handle);
+        }
+    }
+
+    #[test]
+    fn solid_from_obj_roundtrip() {
+        unsafe {
+            let mut status = FcStatus::default();
+            let handle = fcdr_make_aabb(
+                FcPoint3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                FcPoint3 {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+                &mut status,
+            );
+            assert_ne!(handle, 0);
+
+            let obj_buffer = fcdr_solid_to_obj(handle, FcTolerance::default(), &mut status);
+            assert_eq!(status.code, FcStatusCode::FC_STATUS_OK);
+
+            let imported = fcdr_solid_from_obj(
+                obj_buffer.data,
+                obj_buffer.len,
+                FcTolerance::default(),
+                &mut status,
+            );
+            assert_ne!(imported, 0);
+            assert_eq!(status.code, FcStatusCode::FC_STATUS_OK);
+
+            let original_mesh =
+                fcdr_solid_to_trimesh_json(handle, FcTolerance::default(), &mut status);
+            assert_eq!(status.code, FcStatusCode::FC_STATUS_OK);
+            let imported_mesh =
+                fcdr_solid_to_trimesh_json(imported, FcTolerance::default(), &mut status);
+            assert_eq!(status.code, FcStatusCode::FC_STATUS_OK);
+
+            let original_value: serde_json::Value = serde_json::from_slice(
+                std::slice::from_raw_parts(original_mesh.data, original_mesh.len),
+            )
+            .expect("original mesh json");
+            let imported_value: serde_json::Value = serde_json::from_slice(
+                std::slice::from_raw_parts(imported_mesh.data, imported_mesh.len),
+            )
+            .expect("imported mesh json");
+            assert_eq!(original_value, imported_value);
+
+            fcdr_buffer_free(original_mesh);
+            fcdr_buffer_free(imported_mesh);
+            fcdr_buffer_free(obj_buffer);
             fcdr_solid_free(imported);
             fcdr_solid_free(handle);
         }
