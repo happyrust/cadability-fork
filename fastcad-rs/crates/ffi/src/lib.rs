@@ -478,24 +478,36 @@ fn parse_obj_to_trimesh(bytes: &[u8]) -> FfiResult<TrimeshInput> {
             continue;
         } else if let Some(rest) = line.strip_prefix("f ") {
             let tokens: Vec<&str> = rest.split_whitespace().collect();
-            if tokens.len() != 3 {
-                return Err(FfiError::InvalidInput("only triangular faces supported"));
+            if tokens.len() < 3 {
+                return Err(FfiError::InvalidInput(
+                    "face requires at least three vertices",
+                ));
             }
-            let mut tri = [0usize; 3];
-            for (i, token) in tokens.iter().enumerate() {
+            let mut verts = Vec::with_capacity(tokens.len());
+            for token in tokens {
                 let idx_str = token
                     .split('/')
                     .next()
                     .ok_or(FfiError::InvalidInput("face vertex index missing"))?;
-                let idx: i64 = idx_str
+                let raw_idx: i64 = idx_str
                     .parse()
                     .map_err(|_| FfiError::InvalidInput("face index not integer"))?;
-                if idx <= 0 {
-                    return Err(FfiError::InvalidInput("face index must be positive"));
+                if raw_idx == 0 {
+                    return Err(FfiError::InvalidInput("face index cannot be zero"));
                 }
-                tri[i] = (idx as usize).saturating_sub(1);
+                let idx = if raw_idx > 0 {
+                    raw_idx as isize - 1
+                } else {
+                    (positions.len() as isize) + raw_idx as isize
+                };
+                if idx < 0 || (idx as usize) >= positions.len() {
+                    return Err(FfiError::InvalidInput("face index out of range"));
+                }
+                verts.push(idx as usize);
             }
-            indices.push(tri);
+            for fan in 1..(verts.len() - 1) {
+                indices.push([verts[0], verts[fan], verts[fan + 1]]);
+            }
         }
     }
 
@@ -846,6 +858,31 @@ mod tests {
             fcdr_buffer_free(imported_mesh);
             fcdr_buffer_free(obj_buffer);
             fcdr_solid_free(imported);
+            fcdr_solid_free(handle);
+        }
+    }
+
+    #[test]
+    fn solid_from_obj_supports_quads() {
+        unsafe {
+            let obj = b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n";
+            let mut status = FcStatus::default();
+            let handle =
+                fcdr_solid_from_obj(obj.as_ptr(), obj.len(), FcTolerance::default(), &mut status);
+            assert_ne!(handle, 0);
+            assert_eq!(status.code, FcStatusCode::FC_STATUS_OK);
+
+            let mesh = fcdr_solid_to_trimesh_json(handle, FcTolerance::default(), &mut status);
+            assert_eq!(status.code, FcStatusCode::FC_STATUS_OK);
+            let value: serde_json::Value =
+                serde_json::from_slice(std::slice::from_raw_parts(mesh.data, mesh.len))
+                    .expect("quad mesh json");
+            assert!(value["indices"]
+                .as_array()
+                .map(|arr| !arr.is_empty())
+                .unwrap_or(false));
+
+            fcdr_buffer_free(mesh);
             fcdr_solid_free(handle);
         }
     }
