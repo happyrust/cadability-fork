@@ -2115,6 +2115,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastcad-ffi"
+version = "0.1.0"
+dependencies = [
+ "fastcad-core",
+]
+
+[[package]]
 name = "fastcad-viewer"
 version = "0.1.0"
 dependencies = [

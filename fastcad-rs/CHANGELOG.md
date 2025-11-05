@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - .github/workflows/fastcad-rs.yml - 基于 GitHub Actions 的 nightly CI，执行 `cargo fmt` 与 `cargo test`
 - docs/dotnet_integration_contract.md - 定义 Rust ↔ .NET 的 FFI 契约草案
+- crates/ffi（fastcad-ffi）- 暴露 C ABI（布尔运算、点内测试、AABB 构造）并提供句柄生命周期管理
 - Shell::as_axis_aligned_box() - 检测轴对齐盒体的方法
 - Shell::face_loops_indices() - 面拓扑分析，返回面的轮廓与孔洞
 - face_normal() - 辅助函数用于计算面的法向量
@@ -31,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - 清理 fastcad-core 中未使用变量与导入，确保 `cargo test` 无警告
+- fastcad-core 布尔运算封装支持 FFI 循环复用，配合句柄池合并多壳体结果
 - 重构 intersect_axis_aligned_box_bounds() 为共享工具函数
 - 改进代码格式和结构
 - 扩展布尔运算测试覆盖率
