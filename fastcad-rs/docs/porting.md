@@ -58,6 +58,7 @@
 ### 阶段 3：通用布尔 MVP（✅ 已完成）
 1. **交线生成**：✅ 已扩展 `intersect_planar_faces` 支持平面与圆柱的交线计算（平行轴线：两条直线；不平行轴线：椭圆/圆）。✅ 已实现平面与圆锥的交线计算（通过顶点：两条直线；不通过顶点：椭圆/抛物线/双曲线，使用采样方法）。
 2. **半边拆分与裁剪**：✅ 已扩展 `FaceProjection` 支持圆柱和圆锥面的UV投影（`project_point_to_cylinder`、`project_point_to_cone`）。环分类功能（`classify_uv_loops`）已存在。✅ 已实现通用布尔运算API（`boolean_operation`、`boolean_union`、`boolean_intersection`、`boolean_difference`），当前支持平面面的裁剪。
+   - ✅ 差集流程新增圆柱/圆锥曲面裁剪近似，未支持的 B-Spline 曲面会返回清晰错误并避免运行时 panic。
 3. **验证矩阵**：✅ 已创建 `general_boolean.rs` 测试文件，包含并/交/差运算的测试用例，验证通用布尔运算API的正确性。
 
 ### 阶段 4：精度与性能（✅ 已完成）
@@ -77,7 +78,15 @@
    - ✅ 已实现 Hermite 插值（`BsplineCurve::interpolate_with_tangents`），支持在指定点集及切向量约束下生成三次曲线。
    - ✅ 已实现曲线/曲面偏移基础能力：`BsplineCurve::planar_offset` 支持在给定平面内生成偏移曲线，`CylindricalSurface::offset` 与 `ConicalSurface::offset` 可按法向生成旋转曲面偏移。
    - 待实现偏移、壳化、投影操作。
-2. **可视化增强**：待在 Bevy Viewer 中加载样条面、显示法向/拓扑调试视图，支持交互式对比 C# 结果。
+- 2. **可视化增强**：待在 Bevy Viewer 中加载样条面、显示法向/拓扑调试视图，支持交互式对比 C# 结果。
+
+#### 阶段 5 近期优先事项
+1. **曲面偏移与壳化补完**：在 `fastcad-core` 中补齐 `BsplineSurface::offset`、布尔差集后的壳体增厚算法，并同步 Rust/C# 基线。
+2. **布尔高阶基准**：扩展 `tests/fixtures`，覆盖圆柱/圆锥混合布尔与多孔模型，形成 Stage 3→5 的回归集。
+3. **Bevy 调试升级**：
+   - 在 `fastcad-rs/crates/viewer` 中加载 `brep_rotated_boolean.json`、`brep_hole_boolean.json` 基线，允许按名称着色与显隐切换。
+   - 增加法向向量与 UV 网格渲染选项，辅助比对参数曲面。
+4. **FFI 集成触发点**：随着 Rust 布尔与偏移能力完善，将 `FastCAD.RustBridge` 接入 CADability `Solid` 操作链，首批覆盖并/交/差与点内测试。
 
 ### 调试与导出提示
 - 运行 `cargo run -p fastcad-core --example export_box_obj -- output.obj` 可快速生成测试盒体的 OBJ 文件，默认输出到当前目录。

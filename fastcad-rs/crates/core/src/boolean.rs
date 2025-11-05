@@ -3,12 +3,13 @@
 use crate::{
     brep::{FaceHandle, FaceSurface, Shell, Solid, VertexHandle},
     error::KernelError,
-    geometry::{cylindrical::CylindricalSurface, plane::PlaneSurface},
+    geometry::{conical::ConicalSurface, cylindrical::CylindricalSurface, plane::PlaneSurface},
     math::{normalize_or_zero, Point2, Point3, Vector3},
     tolerance::Tolerance,
     ParametricSurface,
 };
 use std::collections::HashMap;
+use std::f64::consts::TAU;
 
 /// 盒体交集。
 pub fn intersect_axis_aligned(a: &Solid, b: &Solid, tol: Tolerance) -> Option<Solid> {
@@ -1893,7 +1894,15 @@ impl Polyhedron {
     pub fn clip_by_solid(&mut self, solid: &Solid, tol: f64) -> bool {
         let mut clipped = false;
         for (_, face) in solid.primary_shell().faces() {
-            if self.clip_by_plane(face.plane(), tol) {
+            let clipped_face = match face.surface() {
+                FaceSurface::Plane(plane) => self.clip_by_plane(*plane, tol),
+                FaceSurface::Cylindrical(cylinder) => {
+                    self.clip_by_cylindrical_surface(cylinder, 48, tol)
+                }
+                FaceSurface::Conical(cone) => self.clip_by_conical_surface(cone, 48, tol),
+                FaceSurface::Bspline(_) => false,
+            };
+            if clipped_face {
                 clipped = true;
             }
             if self.faces.is_empty() {
@@ -1966,6 +1975,81 @@ impl Polyhedron {
 
         self.faces = new_faces;
         true
+    }
+
+    fn clip_by_cylindrical_surface(
+        &mut self,
+        cylinder: &CylindricalSurface,
+        samples: usize,
+        tol: f64,
+    ) -> bool {
+        if samples < 4 || cylinder.radius() <= tol {
+            return false;
+        }
+
+        let axis = cylinder.axis_direction();
+        let base_plane = cylinder.base_plane();
+        let center = cylinder.center_line_origin();
+        let mut clipped_any = false;
+
+        let step = TAU / samples as f64;
+        for idx in 0..samples {
+            let angle = step * idx as f64;
+            let radial =
+                base_plane.u_axis() * angle.cos() + base_plane.v_axis() * angle.sin();
+            let tangent = axis.cross(radial);
+            if tangent.length_squared() <= 1e-18 {
+                continue;
+            }
+            let plane_origin = center + radial * cylinder.radius();
+            if let Some(plane) = PlaneSurface::new(plane_origin, axis, tangent) {
+                if self.clip_by_plane(plane, tol) {
+                    clipped_any = true;
+                    if self.faces.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+
+        clipped_any
+    }
+
+    fn clip_by_conical_surface(
+        &mut self,
+        cone: &ConicalSurface,
+        samples: usize,
+        tol: f64,
+    ) -> bool {
+        if samples < 4 {
+            return false;
+        }
+
+        let axis = cone.axis_direction();
+        let base_plane = cone.base_plane();
+        let apex = cone.apex();
+        let mut clipped_any = false;
+
+        let step = TAU / samples as f64;
+        for idx in 0..samples {
+            let angle = step * idx as f64;
+            let radial =
+                base_plane.u_axis() * angle.cos() + base_plane.v_axis() * angle.sin();
+            let tangent = axis.cross(radial);
+            if tangent.length_squared() <= 1e-18 {
+                continue;
+            }
+            if let Some(plane) = PlaneSurface::new(apex, axis, tangent) {
+                if self.clip_by_plane(plane, tol) {
+                    clipped_any = true;
+                    if self.faces.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+
+        clipped_any
     }
 
     /// 转换为单个实心实体。
@@ -2147,14 +2231,22 @@ pub fn boolean_difference(a: &Solid, b: &Solid, tol: Tolerance) -> Result<Vec<So
 
     // 对b的每个面进行裁剪
     for (_, face) in b.primary_shell().faces() {
-        // 如果是平面，直接裁剪
-        if let Some(plane) = face.surface().plane() {
-            poly.clip_by_plane(plane, tol.distance);
-        } else {
-            // 对于参数曲面，需要更复杂的处理
-            // 暂时跳过非平面面的裁剪
-            // TODO: 实现参数曲面的裁剪
-        }
+        match face.surface() {
+            FaceSurface::Plane(plane) => {
+                poly.clip_by_plane(*plane, tol.distance);
+            }
+            FaceSurface::Cylindrical(cylinder) => {
+                poly.clip_by_cylindrical_surface(cylinder, 48, tol.distance);
+            }
+            FaceSurface::Conical(cone) => {
+                poly.clip_by_conical_surface(cone, 48, tol.distance);
+            }
+            FaceSurface::Bspline(_) => {
+                return Err(KernelError::Topology(
+                    "boolean_difference: bspline surfaces are not supported",
+                ));
+            }
+        };
 
         if poly.is_empty() {
             break;
@@ -2176,8 +2268,18 @@ pub fn subtract_polyhedral(a: &Solid, b: &Solid, tol: Tolerance) -> Vec<Solid> {
     };
     let shell_b = b.primary_shell();
     for (_, face) in shell_b.faces() {
-        let plane = face.plane();
-        poly.clip_by_plane(plane, tol.distance);
+        match face.surface() {
+            FaceSurface::Plane(plane) => {
+                poly.clip_by_plane(*plane, tol.distance);
+            }
+            FaceSurface::Cylindrical(cylinder) => {
+                poly.clip_by_cylindrical_surface(cylinder, 48, tol.distance);
+            }
+            FaceSurface::Conical(cone) => {
+                poly.clip_by_conical_surface(cone, 48, tol.distance);
+            }
+            FaceSurface::Bspline(_) => continue,
+        }
         if poly.is_empty() {
             break;
         }

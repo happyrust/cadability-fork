@@ -10,7 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - .github/workflows/fastcad-rs.yml - 基于 GitHub Actions 的 nightly CI，执行 `cargo fmt` 与 `cargo test`
 - docs/dotnet_integration_contract.md - 定义 Rust ↔ .NET 的 FFI 契约草案
+- FastCAD.RustBridge (.NET) - 新增 `IRustKernel`/`RustSolidHandle` 包装，封装 FFI 的版本查询、AABB 构造、布尔运算与点内测试
+- tests/CADability.Tests/FastCadBRepTests.cs - 新增跨语言参数几何基线测试，覆盖直线/圆弧/圆柱/圆锥
 - crates/ffi（fastcad-ffi）- 暴露 C ABI（布尔运算、点内测试、AABB 构造、OBJ/三角网格导出与 JSON/OBJ 导入，OBJ 支持多边形自动扇形三角化）并提供句柄生命周期管理
+- crates/ffi OBJ 导入现在解析贴图坐标与法线索引，并校验负索引/越界场景
 - crates/core/benches/mesh_io.rs - Criterion 基准覆盖 `solid_to_obj` / `solid_to_trimesh`
 - Shell::as_axis_aligned_box() - 检测轴对齐盒体的方法
 - Shell::face_loops_indices() - 面拓扑分析，返回面的轮廓与孔洞
@@ -30,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CylindricalSurface::offset() - 基于半径调整的圆柱偏移曲面
 - ConicalSurface::offset() - 依据法向偏移的圆锥曲面
 - nurbs_editing.rs 中新增拆分、裁剪、变换、闭合插值与导数场景测试，覆盖无权重与有权重曲线
+- boolean_difference / subtract_polyhedral 现支持圆柱与圆锥曲面的裁剪（扇形平面近似），未支持的 B-Spline 曲面会返回明确拓扑错误
 
 ### Changed
 - 清理 fastcad-core 中未使用变量与导入，确保 `cargo test` 无警告
