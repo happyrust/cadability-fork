@@ -1,0 +1,163 @@
+use approx::assert_abs_diff_eq;
+use fastcad_core::geometry::bspline::{BsplineCurve, BsplineSurface, KnotVector};
+use fastcad_core::{ParametricCurve3D, ParametricSurface, Point2, Point3, Vector3};
+
+fn knot_vec(values: &[f64], mults: &[usize]) -> KnotVector {
+    KnotVector::new(values.to_vec(), mults.to_vec()).expect("有效的节点向量")
+}
+
+fn assert_vec3_close(actual: Vector3, expected: Vector3) {
+    assert!(
+        (actual - expected).length() <= 1e-9,
+        "向量偏差超出容差: {:?} vs {:?}",
+        actual,
+        expected
+    );
+}
+
+#[test]
+fn quadratic_bspline_basic_evaluation() {
+    let knots = knot_vec(&[0.0, 1.0], &[3, 3]);
+    let curve = BsplineCurve::new(
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+        ],
+        None,
+        knots,
+        2,
+        false,
+    )
+    .expect("构造曲线");
+
+    assert_abs_diff_eq!(curve.evaluate(0.0).x, 0.0, epsilon = 1e-9);
+    assert_abs_diff_eq!(curve.evaluate(0.0).y, 0.0, epsilon = 1e-9);
+
+    let mid = curve.evaluate(0.5);
+    assert_abs_diff_eq!(mid.x, 1.0, epsilon = 1e-9);
+    assert_abs_diff_eq!(mid.y, 0.5, epsilon = 1e-9);
+
+    assert_abs_diff_eq!(curve.evaluate(1.0).x, 2.0, epsilon = 1e-9);
+    assert_abs_diff_eq!(curve.evaluate(1.0).y, 0.0, epsilon = 1e-9);
+
+    let tangent = curve.derivative(0.5, 1);
+    assert_abs_diff_eq!(tangent.x, 2.0, epsilon = 1e-9);
+    assert_abs_diff_eq!(tangent.y, 0.0, epsilon = 1e-9);
+}
+
+#[test]
+fn rational_quarter_circle_curve() {
+    let knots = knot_vec(&[0.0, 1.0], &[3, 3]);
+    let w = std::f64::consts::SQRT_2 / 2.0;
+    let curve = BsplineCurve::new(
+        vec![
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+        ],
+        Some(vec![1.0, w, 1.0]),
+        knots,
+        2,
+        false,
+    )
+    .expect("构造有理曲线");
+
+    let sqrt2_over_2 = std::f64::consts::SQRT_2 / 2.0;
+    let mid = curve.evaluate(0.5);
+    assert_abs_diff_eq!(mid.x, sqrt2_over_2, epsilon = 1e-9);
+    assert_abs_diff_eq!(mid.y, sqrt2_over_2, epsilon = 1e-9);
+
+    let tangent = curve.derivative(0.5, 1).normalize();
+    assert_abs_diff_eq!(tangent.x, -sqrt2_over_2, epsilon = 1e-9);
+    assert_abs_diff_eq!(tangent.y, sqrt2_over_2, epsilon = 1e-9);
+}
+
+#[test]
+fn bilinear_surface_evaluation() {
+    let knots = knot_vec(&[0.0, 1.0], &[2, 2]);
+    let surface = BsplineSurface::new(
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(1.0, 0.0, 1.0),
+            Point3::new(1.0, 1.0, 1.0),
+        ],
+        2,
+        2,
+        None,
+        knots.clone(),
+        knots,
+        1,
+        1,
+        false,
+        false,
+    )
+    .expect("构造双线性曲面");
+
+    let uv = Point2::new(0.5, 0.5);
+    let p = surface.evaluate(uv);
+    assert_abs_diff_eq!(p.x, 0.5, epsilon = 1e-9);
+    assert_abs_diff_eq!(p.y, 0.5, epsilon = 1e-9);
+    assert_abs_diff_eq!(p.z, 0.5, epsilon = 1e-9);
+
+    let derivs = surface.derivatives(uv);
+    assert_vec3_close(derivs.du, Vector3::new(1.0, 0.0, 1.0));
+    assert_vec3_close(derivs.dv, Vector3::new(0.0, 1.0, 0.0));
+
+    let normal = surface.normal(uv);
+    let expected = Vector3::new(-1.0, 0.0, 1.0).normalize();
+    assert_vec3_close(normal, expected);
+}
+
+#[test]
+fn rational_cylinder_patch() {
+    let knots_u = knot_vec(&[0.0, 1.0], &[3, 3]);
+    let knots_v = knot_vec(&[0.0, 1.0], &[2, 2]);
+    let w = std::f64::consts::SQRT_2 / 2.0;
+    let control = vec![
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(1.0, 0.0, 1.0),
+        Point3::new(1.0, 1.0, 0.0),
+        Point3::new(1.0, 1.0, 1.0),
+        Point3::new(0.0, 1.0, 0.0),
+        Point3::new(0.0, 1.0, 1.0),
+    ];
+    let weights = vec![1.0, 1.0, w, w, 1.0, 1.0];
+    let surface = BsplineSurface::new(
+        control,
+        3,
+        2,
+        Some(weights),
+        knots_u,
+        knots_v,
+        2,
+        1,
+        false,
+        false,
+    )
+    .expect("构造圆柱曲面片");
+
+    let uv = Point2::new(0.5, 0.5);
+    let p = surface.evaluate(uv);
+    let sqrt2_over_2 = std::f64::consts::SQRT_2 / 2.0;
+    assert_abs_diff_eq!(p.x, sqrt2_over_2, epsilon = 1e-9);
+    assert_abs_diff_eq!(p.y, sqrt2_over_2, epsilon = 1e-9);
+    assert_abs_diff_eq!(p.z, 0.5, epsilon = 1e-9);
+
+    let derivs = surface.derivatives(uv);
+    let tangent_u = derivs.du.normalize();
+    assert_abs_diff_eq!(tangent_u.x, -sqrt2_over_2, epsilon = 1e-9);
+    assert_abs_diff_eq!(tangent_u.y, sqrt2_over_2, epsilon = 1e-9);
+    assert_abs_diff_eq!(tangent_u.z, 0.0, epsilon = 1e-9);
+
+    let tangent_v = derivs.dv.normalize();
+    assert_abs_diff_eq!(tangent_v.x, 0.0, epsilon = 1e-9);
+    assert_abs_diff_eq!(tangent_v.y, 0.0, epsilon = 1e-9);
+    assert_abs_diff_eq!(tangent_v.z, 1.0, epsilon = 1e-9);
+
+    let normal = surface.normal(uv);
+    assert_abs_diff_eq!(normal.x, sqrt2_over_2, epsilon = 1e-9);
+    assert_abs_diff_eq!(normal.y, sqrt2_over_2, epsilon = 1e-9);
+    assert_abs_diff_eq!(normal.z, 0.0, epsilon = 1e-9);
+}

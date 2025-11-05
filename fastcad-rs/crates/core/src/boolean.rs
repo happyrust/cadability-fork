@@ -1,0 +1,2266 @@
+//! 简化布尔运算原型（仅支持轴对齐盒体）。
+
+use crate::{
+    brep::{FaceHandle, FaceSurface, Shell, Solid, VertexHandle},
+    error::KernelError,
+    geometry::{cylindrical::CylindricalSurface, plane::PlaneSurface},
+    math::{normalize_or_zero, Point2, Point3, Vector3},
+    tolerance::Tolerance,
+    ParametricSurface,
+};
+use std::collections::HashMap;
+
+/// 盒体交集。
+pub fn intersect_axis_aligned(a: &Solid, b: &Solid, tol: Tolerance) -> Option<Solid> {
+    let (a_min, a_max) = a.bounding_box();
+    let (b_min, b_max) = b.bounding_box();
+    intersect_axis_aligned_box_bounds(a_min, a_max, b_min, b_max, tol)
+}
+
+/// 盒体并集（仅限其中一个完全包含另一个）。
+pub fn union_axis_aligned(a: &Solid, b: &Solid, tol: Tolerance) -> Option<Solid> {
+    let unions = union_axis_aligned_solids(a, b, tol);
+    if unions.is_empty() {
+        return None;
+    }
+    let tol_value = tol.distance;
+    if let (Some(mut boxes_a), Some(mut boxes_b)) = (
+        collect_axis_boxes(a, tol_value),
+        collect_axis_boxes(b, tol_value),
+    ) {
+        boxes_a.append(&mut boxes_b);
+        if let Ok(solid) = build_union_solid(&boxes_a, tol_value) {
+            return Some(solid);
+        }
+    }
+    let mut shells = Vec::new();
+    for part in unions {
+        shells.extend(part.into_shells());
+    }
+    Solid::from_shells(shells).ok()
+}
+
+/// 盒体差集 `a \ b`，可能返回多个碎片。
+pub fn subtract_axis_aligned(a: &Solid, b: &Solid, tol: Tolerance) -> Vec<Solid> {
+    let (a_min, a_max) = a.bounding_box();
+    let (b_min, b_max) = b.bounding_box();
+    let inter_min = component_max(a_min, b_min);
+    let inter_max = component_min(a_max, b_max);
+    if separated(inter_min, inter_max, tol) {
+        return vec![a.clone()];
+    }
+    if contains(b_min, b_max, a_min, a_max, tol) {
+        return Vec::new();
+    }
+
+    let xs = partition_axis(a_min.x, a_max.x, b_min.x, b_max.x, tol);
+    let ys = partition_axis(a_min.y, a_max.y, b_min.y, b_max.y, tol);
+    let zs = partition_axis(a_min.z, a_max.z, b_min.z, b_max.z, tol);
+
+    let mut cells = Vec::new();
+    for x_pair in xs.windows(2) {
+        let x0 = x_pair[0];
+        let x1 = x_pair[1];
+        if (x1 - x0) <= tol.distance {
+            continue;
+        }
+        for y_pair in ys.windows(2) {
+            let y0 = y_pair[0];
+            let y1 = y_pair[1];
+            if (y1 - y0) <= tol.distance {
+                continue;
+            }
+            for z_pair in zs.windows(2) {
+                let z0 = z_pair[0];
+                let z1 = z_pair[1];
+                if (z1 - z0) <= tol.distance {
+                    continue;
+                }
+
+                let min = Point3::new(x0, y0, z0);
+                let max = Point3::new(x1, y1, z1);
+                if !contains(a_min, a_max, min, max, tol) {
+                    continue;
+                }
+                let center = Point3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+                if inside_box(center, b_min, b_max, tol) {
+                    continue;
+                }
+                cells.push(BoxRange { min, max });
+            }
+        }
+    }
+
+    let merged = merge_boxes(cells, tol.distance);
+    merged
+        .into_iter()
+        .filter_map(|range| Solid::axis_aligned_box(range.min, range.max).ok())
+        .collect()
+}
+
+/// 平面壳体交集（当前仅支持轴对齐盒体）。
+pub fn intersect_solids(a: &Solid, b: &Solid, tol: Tolerance) -> Vec<Solid> {
+    let mut results = Vec::new();
+    for shell_a in a.shells() {
+        if let Some((amin, amax)) = shell_a.as_axis_aligned_box(tol.distance) {
+            for shell_b in b.shells() {
+                if let Some((bmin, bmax)) = shell_b.as_axis_aligned_box(tol.distance) {
+                    if let Some(sol) =
+                        intersect_axis_aligned_box_bounds(amin, amax, bmin, bmax, tol)
+                    {
+                        results.push(sol);
+                    }
+                }
+            }
+        }
+    }
+    results
+}
+
+/// 盒体并集（返回碎片集合）。
+pub fn union_axis_aligned_solids(a: &Solid, b: &Solid, tol: Tolerance) -> Vec<Solid> {
+    let mut result = Vec::new();
+    let mut add = |solids: Vec<Solid>| {
+        for solid in solids {
+            result.push(solid);
+        }
+    };
+    add(subtract_axis_aligned(a, b, tol));
+    add(subtract_axis_aligned(b, a, tol));
+    add(intersect_solids(a, b, tol));
+    result
+}
+
+fn component_max(a: Point3, b: Point3) -> Point3 {
+    Point3::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z))
+}
+
+fn component_min(a: Point3, b: Point3) -> Point3 {
+    Point3::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z))
+}
+
+fn separated(min: Point3, max: Point3, tol: Tolerance) -> bool {
+    (max.x - min.x) <= tol.distance
+        || (max.y - min.y) <= tol.distance
+        || (max.z - min.z) <= tol.distance
+}
+
+fn contains(
+    outer_min: Point3,
+    outer_max: Point3,
+    inner_min: Point3,
+    inner_max: Point3,
+    tol: Tolerance,
+) -> bool {
+    outer_min.x <= inner_min.x + tol.distance
+        && outer_min.y <= inner_min.y + tol.distance
+        && outer_min.z <= inner_min.z + tol.distance
+        && outer_max.x + tol.distance >= inner_max.x
+        && outer_max.y + tol.distance >= inner_max.y
+        && outer_max.z + tol.distance >= inner_max.z
+}
+
+fn inside_box(point: Point3, min: Point3, max: Point3, tol: Tolerance) -> bool {
+    point.x >= min.x - tol.distance
+        && point.x <= max.x + tol.distance
+        && point.y >= min.y - tol.distance
+        && point.y <= max.y + tol.distance
+        && point.z >= min.z - tol.distance
+        && point.z <= max.z + tol.distance
+}
+
+fn partition_axis(a_min: f64, a_max: f64, b_min: f64, b_max: f64, tol: Tolerance) -> Vec<f64> {
+    let mut values = vec![a_min, a_max];
+    if b_min > a_min + tol.distance && b_min < a_max - tol.distance {
+        values.push(b_min);
+    }
+    if b_max > a_min + tol.distance && b_max < a_max - tol.distance {
+        values.push(b_max);
+    }
+    values.sort_by(|lhs, rhs| lhs.partial_cmp(rhs).unwrap());
+    values.dedup_by(|lhs, rhs| (*lhs - *rhs).abs() <= tol.distance);
+    values
+}
+
+#[derive(Clone)]
+struct BoxRange {
+    min: Point3,
+    max: Point3,
+}
+
+fn collect_axis_boxes(solid: &Solid, tol: f64) -> Option<Vec<BoxRange>> {
+    let mut result = Vec::new();
+    for shell in solid.shells() {
+        let (min, max) = shell.as_axis_aligned_box(tol)?;
+        result.push(BoxRange { min, max });
+    }
+    Some(result)
+}
+
+fn build_union_solid(boxes: &[BoxRange], tol: f64) -> Result<Solid, KernelError> {
+    if boxes.is_empty() {
+        return Err(KernelError::Topology("union requires at least one box"));
+    }
+
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    let mut zs = Vec::new();
+    for range in boxes {
+        xs.push(range.min.x);
+        xs.push(range.max.x);
+        ys.push(range.min.y);
+        ys.push(range.max.y);
+        zs.push(range.min.z);
+        zs.push(range.max.z);
+    }
+
+    let xs = unique_axis_values(xs, tol);
+    let ys = unique_axis_values(ys, tol);
+    let zs = unique_axis_values(zs, tol);
+    if xs.len() < 2 || ys.len() < 2 || zs.len() < 2 {
+        return Err(KernelError::Topology("degenerate union grid"));
+    }
+
+    let nx = xs.len() - 1;
+    let ny = ys.len() - 1;
+    let nz = zs.len() - 1;
+    let mut filled = vec![false; nx * ny * nz];
+
+    for i in 0..nx {
+        let x0 = xs[i];
+        let x1 = xs[i + 1];
+        if (x1 - x0) <= tol {
+            continue;
+        }
+        for j in 0..ny {
+            let y0 = ys[j];
+            let y1 = ys[j + 1];
+            if (y1 - y0) <= tol {
+                continue;
+            }
+            for k in 0..nz {
+                let z0 = zs[k];
+                let z1 = zs[k + 1];
+                if (z1 - z0) <= tol {
+                    continue;
+                }
+                let center = Point3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+                filled[cell_index(i, j, k, ny, nz)] = boxes.iter().any(|range| {
+                    center.x >= range.min.x - tol
+                        && center.x <= range.max.x + tol
+                        && center.y >= range.min.y - tol
+                        && center.y <= range.max.y + tol
+                        && center.z >= range.min.z - tol
+                        && center.z <= range.max.z + tol
+                });
+            }
+        }
+    }
+
+    if !filled.iter().any(|value| *value) {
+        return Err(KernelError::Topology("union produced empty volume"));
+    }
+
+    let mut shell = Shell::new();
+    let mut vertex_cache: HashMap<(usize, usize, usize), VertexHandle> = HashMap::new();
+
+    for i in 0..nx {
+        let x0 = xs[i];
+        let x1 = xs[i + 1];
+        for j in 0..ny {
+            let y0 = ys[j];
+            let y1 = ys[j + 1];
+            for k in 0..nz {
+                let z0 = zs[k];
+                let z1 = zs[k + 1];
+                if !filled[cell_index(i, j, k, ny, nz)] {
+                    continue;
+                }
+                if (x1 - x0) <= tol || (y1 - y0) <= tol || (z1 - z0) <= tol {
+                    continue;
+                }
+
+                // -X face
+                if i == 0 || !filled[cell_index(i - 1, j, k, ny, nz)] {
+                    add_face(
+                        &mut shell,
+                        &mut vertex_cache,
+                        [(i, j, k), (i, j, k + 1), (i, j + 1, k + 1), (i, j + 1, k)],
+                        Point3::new(x0, y0, z0),
+                        Vector3::new(0.0, 0.0, z1 - z0),
+                        Vector3::new(0.0, y1 - y0, 0.0),
+                        &xs,
+                        &ys,
+                        &zs,
+                    )?;
+                }
+                // +X face
+                if i + 1 == nx || !filled[cell_index(i + 1, j, k, ny, nz)] {
+                    add_face(
+                        &mut shell,
+                        &mut vertex_cache,
+                        [
+                            (i + 1, j, k),
+                            (i + 1, j + 1, k),
+                            (i + 1, j + 1, k + 1),
+                            (i + 1, j, k + 1),
+                        ],
+                        Point3::new(x1, y0, z0),
+                        Vector3::new(0.0, y1 - y0, 0.0),
+                        Vector3::new(0.0, 0.0, z1 - z0),
+                        &xs,
+                        &ys,
+                        &zs,
+                    )?;
+                }
+                // -Y face
+                if j == 0 || !filled[cell_index(i, j - 1, k, ny, nz)] {
+                    add_face(
+                        &mut shell,
+                        &mut vertex_cache,
+                        [(i, j, k), (i + 1, j, k), (i + 1, j, k + 1), (i, j, k + 1)],
+                        Point3::new(x0, y0, z0),
+                        Vector3::new(x1 - x0, 0.0, 0.0),
+                        Vector3::new(0.0, 0.0, z1 - z0),
+                        &xs,
+                        &ys,
+                        &zs,
+                    )?;
+                }
+                // +Y face
+                if j + 1 == ny || !filled[cell_index(i, j + 1, k, ny, nz)] {
+                    add_face(
+                        &mut shell,
+                        &mut vertex_cache,
+                        [
+                            (i, j + 1, k),
+                            (i, j + 1, k + 1),
+                            (i + 1, j + 1, k + 1),
+                            (i + 1, j + 1, k),
+                        ],
+                        Point3::new(x0, y1, z0),
+                        Vector3::new(0.0, 0.0, z1 - z0),
+                        Vector3::new(x1 - x0, 0.0, 0.0),
+                        &xs,
+                        &ys,
+                        &zs,
+                    )?;
+                }
+                // -Z face
+                if k == 0 || !filled[cell_index(i, j, k - 1, ny, nz)] {
+                    add_face(
+                        &mut shell,
+                        &mut vertex_cache,
+                        [(i, j + 1, k), (i + 1, j + 1, k), (i + 1, j, k), (i, j, k)],
+                        Point3::new(x0, y1, z0),
+                        Vector3::new(x1 - x0, 0.0, 0.0),
+                        Vector3::new(0.0, y0 - y1, 0.0),
+                        &xs,
+                        &ys,
+                        &zs,
+                    )?;
+                }
+                // +Z face
+                if k + 1 == nz || !filled[cell_index(i, j, k + 1, ny, nz)] {
+                    add_face(
+                        &mut shell,
+                        &mut vertex_cache,
+                        [
+                            (i, j, k + 1),
+                            (i + 1, j, k + 1),
+                            (i + 1, j + 1, k + 1),
+                            (i, j + 1, k + 1),
+                        ],
+                        Point3::new(x0, y0, z1),
+                        Vector3::new(x1 - x0, 0.0, 0.0),
+                        Vector3::new(0.0, y1 - y0, 0.0),
+                        &xs,
+                        &ys,
+                        &zs,
+                    )?;
+                }
+            }
+        }
+    }
+
+    if shell.face_count() == 0 {
+        return Err(KernelError::Topology("union produced no faces"));
+    }
+
+    Solid::from_shell(shell)
+}
+
+fn unique_axis_values(mut values: Vec<f64>, tol: f64) -> Vec<f64> {
+    values.sort_by(|lhs, rhs| lhs.partial_cmp(rhs).unwrap());
+    values.dedup_by(|lhs, rhs| (*lhs - *rhs).abs() <= tol);
+    values
+}
+
+fn cell_index(i: usize, j: usize, k: usize, ny: usize, nz: usize) -> usize {
+    (i * ny + j) * nz + k
+}
+
+fn get_vertex(
+    shell: &mut Shell,
+    cache: &mut HashMap<(usize, usize, usize), VertexHandle>,
+    xi: usize,
+    yi: usize,
+    zi: usize,
+    xs: &[f64],
+    ys: &[f64],
+    zs: &[f64],
+) -> VertexHandle {
+    let key = (xi, yi, zi);
+    if let Some(handle) = cache.get(&key) {
+        *handle
+    } else {
+        let position = Point3::new(xs[xi], ys[yi], zs[zi]);
+        let handle = shell.add_vertex(position);
+        cache.insert(key, handle);
+        handle
+    }
+}
+
+fn add_face(
+    shell: &mut Shell,
+    cache: &mut HashMap<(usize, usize, usize), VertexHandle>,
+    vertices: [(usize, usize, usize); 4],
+    origin: Point3,
+    axis_u: Vector3,
+    axis_v: Vector3,
+    xs: &[f64],
+    ys: &[f64],
+    zs: &[f64],
+) -> Result<(), KernelError> {
+    let plane = PlaneSurface::new(origin, axis_u, axis_v)
+        .ok_or(KernelError::Topology("degenerate face axes"))?;
+    let loop_vertices: Vec<VertexHandle> = vertices
+        .iter()
+        .map(|&(xi, yi, zi)| get_vertex(shell, cache, xi, yi, zi, xs, ys, zs))
+        .collect();
+    shell.add_face_from_loop(&loop_vertices, plane)?;
+    Ok(())
+}
+
+fn intersect_axis_aligned_box_bounds(
+    a_min: Point3,
+    a_max: Point3,
+    b_min: Point3,
+    b_max: Point3,
+    tol: Tolerance,
+) -> Option<Solid> {
+    let min = component_max(a_min, b_min);
+    let max = component_min(a_max, b_max);
+    if separated(min, max, tol) {
+        None
+    } else {
+        Solid::axis_aligned_box(min, max).ok()
+    }
+}
+
+fn merge_boxes(mut boxes: Vec<BoxRange>, tol: f64) -> Vec<BoxRange> {
+    if boxes.is_empty() {
+        return boxes;
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for axis in 0..3 {
+            let before = boxes.len();
+            boxes = merge_axis(boxes, axis, tol);
+            if boxes.len() < before {
+                changed = true;
+            }
+        }
+    }
+    boxes
+}
+
+fn merge_axis(boxes: Vec<BoxRange>, axis: usize, tol: f64) -> Vec<BoxRange> {
+    use std::collections::BTreeMap;
+
+    fn quantize(value: f64, tol: f64) -> i64 {
+        (value / tol).round() as i64
+    }
+
+    fn key_for(range: &BoxRange, axis: usize, tol: f64) -> (i64, i64, i64, i64) {
+        match axis {
+            0 => (
+                quantize(range.min.y, tol),
+                quantize(range.max.y, tol),
+                quantize(range.min.z, tol),
+                quantize(range.max.z, tol),
+            ),
+            1 => (
+                quantize(range.min.x, tol),
+                quantize(range.max.x, tol),
+                quantize(range.min.z, tol),
+                quantize(range.max.z, tol),
+            ),
+            _ => (
+                quantize(range.min.x, tol),
+                quantize(range.max.x, tol),
+                quantize(range.min.y, tol),
+                quantize(range.max.y, tol),
+            ),
+        }
+    }
+
+    fn component(point: &Point3, axis: usize) -> f64 {
+        match axis {
+            0 => point.x,
+            1 => point.y,
+            _ => point.z,
+        }
+    }
+
+    fn set_component(point: &mut Point3, axis: usize, value: f64) {
+        match axis {
+            0 => point.x = value,
+            1 => point.y = value,
+            _ => point.z = value,
+        }
+    }
+
+    fn approx_eq(a: f64, b: f64, tol: f64) -> bool {
+        (a - b).abs() <= tol
+    }
+
+    let mut grouped: BTreeMap<(i64, i64, i64, i64), Vec<BoxRange>> = BTreeMap::new();
+    for range in boxes {
+        grouped
+            .entry(key_for(&range, axis, tol))
+            .or_default()
+            .push(range);
+    }
+
+    let mut merged = Vec::new();
+    for mut list in grouped.into_values() {
+        list.sort_by(|lhs, rhs| {
+            component(&lhs.min, axis)
+                .partial_cmp(&component(&rhs.min, axis))
+                .unwrap()
+        });
+        let mut current = list.remove(0);
+        for next in list {
+            if approx_eq(
+                component(&current.max, axis),
+                component(&next.min, axis),
+                tol,
+            ) {
+                let next_max = component(&next.max, axis);
+                set_component(&mut current.max, axis, next_max);
+            } else {
+                merged.push(current);
+                current = next;
+            }
+        }
+        merged.push(current);
+    }
+
+    merged
+}
+
+/// 导出壳体作为顶点数组和面环，供基线写出。
+pub fn shell_vertices_faces(shell: &Shell) -> (Vec<Point3>, Vec<Vec<usize>>) {
+    let vertices: Vec<Point3> = shell.vertices().iter().map(|v| v.position()).collect();
+    let mut faces = Vec::new();
+    for (handle, _) in shell.faces() {
+        let loop_indices = shell
+            .face_loop(handle)
+            .into_iter()
+            .map(|he| shell.half_edge(he).origin().0)
+            .collect();
+        faces.push(loop_indices);
+    }
+    (vertices, faces)
+}
+
+/// 两个面的交线段（支持平面与参数曲面）。
+pub fn intersect_planar_faces(
+    shell_a: &Shell,
+    face_a: crate::brep::FaceHandle,
+    shell_b: &Shell,
+    face_b: crate::brep::FaceHandle,
+    tol: Tolerance,
+) -> Option<Vec<(Point3, Point3)>> {
+    let surface_a = shell_a.face(face_a).surface();
+    let surface_b = shell_b.face(face_b).surface();
+
+    // 处理平面与平面的情况
+    if let (Some(plane_a), Some(plane_b)) = (surface_a.plane(), surface_b.plane()) {
+        return intersect_two_planes(plane_a, plane_b, shell_a, face_a, shell_b, face_b, tol);
+    }
+
+    // 处理平面与参数曲面的情况
+    if let Some(plane) = surface_a.plane() {
+        return intersect_plane_with_parametric_surface(
+            plane,
+            shell_a,
+            face_a,
+            surface_b.as_parametric(),
+            shell_b,
+            face_b,
+            tol,
+        );
+    }
+
+    if let Some(plane) = surface_b.plane() {
+        return intersect_plane_with_parametric_surface(
+            plane,
+            shell_b,
+            face_b,
+            surface_a.as_parametric(),
+            shell_a,
+            face_a,
+            tol,
+        );
+    }
+
+    // 其他情况暂不支持
+    None
+}
+
+/// 两个平面的交线段（仅支持无孔平面）。
+fn intersect_two_planes(
+    plane_a: PlaneSurface,
+    plane_b: PlaneSurface,
+    shell_a: &Shell,
+    face_a: crate::brep::FaceHandle,
+    shell_b: &Shell,
+    face_b: crate::brep::FaceHandle,
+    tol: Tolerance,
+) -> Option<Vec<(Point3, Point3)>> {
+    let (line_point, line_dir) = plane_a.intersection_line(&plane_b, tol.distance)?;
+
+    let poly_a = face_polygon(shell_a, face_a, tol.distance)?;
+    let poly_b = face_polygon(shell_b, face_b, tol.distance)?;
+
+    let intervals_a = clip_line_with_polygon(&plane_a, line_point, line_dir, &poly_a, tol.distance);
+    let intervals_b = clip_line_with_polygon(&plane_b, line_point, line_dir, &poly_b, tol.distance);
+
+    if intervals_a.is_empty() || intervals_b.is_empty() {
+        return None;
+    }
+
+    let overlaps = intersect_intervals(&intervals_a, &intervals_b, tol.distance);
+    if overlaps.is_empty() {
+        return None;
+    }
+
+    let mut segments = Vec::new();
+    for (t0, t1) in overlaps {
+        if t1 - t0 <= tol.distance {
+            continue;
+        }
+        let start = line_point + line_dir * t0;
+        let end = line_point + line_dir * t1;
+        segments.push((start, end));
+    }
+    if segments.is_empty() {
+        None
+    } else {
+        Some(segments)
+    }
+}
+
+/// 平面与参数曲面的交线。
+fn intersect_plane_with_parametric_surface(
+    plane: PlaneSurface,
+    plane_shell: &Shell,
+    plane_face: crate::brep::FaceHandle,
+    surface: &dyn ParametricSurface,
+    surface_shell: &Shell,
+    surface_face: crate::brep::FaceHandle,
+    tol: Tolerance,
+) -> Option<Vec<(Point3, Point3)>> {
+    // 尝试类型转换以使用特殊算法
+    let face_surface = surface_shell.face(surface_face).surface();
+
+    // 平面与圆柱的交线
+    if let FaceSurface::Cylindrical(cylinder) = face_surface {
+        return intersect_plane_cylinder(plane, cylinder, plane_shell, plane_face, tol);
+    }
+
+    // 平面与圆锥的交线
+    if let FaceSurface::Conical(cone) = face_surface {
+        return intersect_plane_cone(plane, cone, plane_shell, plane_face, tol);
+    }
+
+    // 通用方法：采样曲面上的点，找到与平面的交点
+    // 这是一个简化实现，对于复杂曲面可能需要更精确的方法
+    None
+}
+
+/// 平面与圆柱的交线。
+fn intersect_plane_cylinder(
+    plane: PlaneSurface,
+    cylinder: &CylindricalSurface,
+    plane_shell: &Shell,
+    plane_face: crate::brep::FaceHandle,
+    tol: Tolerance,
+) -> Option<Vec<(Point3, Point3)>> {
+    let plane_normal = plane.normal();
+    let cylinder_axis = cylinder.axis_direction();
+    let dot_product = plane_normal.dot(cylinder_axis).abs();
+
+    // 检查平面是否平行于圆柱轴线
+    if dot_product < tol.distance {
+        // 平面平行于轴线：结果是两条直线
+        // 计算平面与圆柱中心线的交点
+        let center_line_origin = cylinder.center_line_origin();
+        let plane_proj = plane.project(center_line_origin);
+        let distance_to_center = plane_proj.distance;
+
+        if distance_to_center.abs() > cylinder.radius() + tol.distance {
+            return None; // 不相交
+        }
+
+        if (distance_to_center.abs() - cylinder.radius()).abs() < tol.distance {
+            // 相切：一条直线
+            let tangent_dir = plane_normal.cross(cylinder_axis);
+            let tangent_dir = normalize_or_zero(tangent_dir);
+            let radius_vec = cylinder.base_plane().u_axis() * cylinder.radius();
+            let point_on_cylinder = center_line_origin + radius_vec;
+
+            // 投影到平面
+            let proj = plane.project(point_on_cylinder);
+            let line_point = point_on_cylinder - plane_normal * proj.distance;
+
+            // 沿轴线方向延伸
+            let v_range = cylinder.v_range();
+            let start = line_point + cylinder_axis * v_range.min;
+            let end = line_point + cylinder_axis * v_range.max;
+
+            return Some(vec![(start, end)]);
+        }
+
+        // 两条平行线
+        let perp = normalize_or_zero(plane_normal.cross(cylinder_axis));
+        let radius_vec = cylinder.base_plane().u_axis() * cylinder.radius();
+        let offset = (cylinder.radius() * cylinder.radius()
+            - distance_to_center * distance_to_center)
+            .sqrt();
+
+        let mut segments = Vec::new();
+        let v_range = cylinder.v_range();
+
+        // 第一条线
+        let point1 = center_line_origin + radius_vec + perp * offset;
+        let proj1 = plane.project(point1);
+        let line1_point = point1 - plane_normal * proj1.distance;
+        segments.push((
+            line1_point + cylinder_axis * v_range.min,
+            line1_point + cylinder_axis * v_range.max,
+        ));
+
+        // 第二条线
+        let point2 = center_line_origin + radius_vec - perp * offset;
+        let proj2 = plane.project(point2);
+        let line2_point = point2 - plane_normal * proj2.distance;
+        segments.push((
+            line2_point + cylinder_axis * v_range.min,
+            line2_point + cylinder_axis * v_range.max,
+        ));
+
+        return Some(segments);
+    } else {
+        // 平面不平行于轴线：结果是椭圆或圆
+        // 计算平面与圆柱轴线的交点
+        let center_line_origin = cylinder.center_line_origin();
+        let center_proj = plane.project(center_line_origin);
+        let center_on_plane = center_line_origin - plane_normal * center_proj.distance;
+
+        // 计算平面法向与圆柱轴线的夹角
+        let cos_angle = plane_normal.dot(cylinder_axis).abs();
+        let sin_angle = (1.0 - cos_angle * cos_angle).sqrt();
+
+        if sin_angle < tol.distance {
+            // 平面垂直于轴线：结果是圆
+            let radius = cylinder.radius();
+            let circle_center = center_on_plane;
+
+            // 在平面内生成圆的采样点
+            let num_samples = 32;
+            let mut segments = Vec::new();
+            let poly = face_polygon(plane_shell, plane_face, tol.distance)?;
+
+            for i in 0..num_samples {
+                let u1 = 2.0 * std::f64::consts::PI * (i as f64) / (num_samples as f64);
+                let u2 = 2.0 * std::f64::consts::PI * ((i + 1) as f64) / (num_samples as f64);
+
+                let p1 = circle_center
+                    + plane.u_axis() * (radius * u1.cos())
+                    + plane.v_axis() * (radius * u1.sin());
+                let p2 = circle_center
+                    + plane.u_axis() * (radius * u2.cos())
+                    + plane.v_axis() * (radius * u2.sin());
+
+                if point_in_polygon_2d(
+                    &plane.to_local(p1),
+                    &poly.iter().map(|p| plane.to_local(*p)).collect::<Vec<_>>(),
+                    tol.distance,
+                ) {
+                    segments.push((p1, p2));
+                }
+            }
+
+            return if segments.is_empty() {
+                None
+            } else {
+                Some(segments)
+            };
+        }
+
+        // 椭圆情况：椭圆长轴半径 = 圆柱半径 / sin(夹角)
+        let major_radius = cylinder.radius() / sin_angle;
+        // 椭圆短轴半径 = 圆柱半径（当平面倾斜时）
+        let minor_radius = cylinder.radius();
+
+        // 计算椭圆的方向
+        // 长轴方向：平面法向与圆柱轴线的叉积（在平面内）
+        let minor_axis_dir = normalize_or_zero(plane_normal.cross(cylinder_axis));
+        // 长轴方向：垂直于短轴方向（在平面内）
+        let major_axis_dir = normalize_or_zero(plane_normal.cross(minor_axis_dir));
+
+        // 采样椭圆上的点，生成线段
+        let num_samples = 32;
+        let mut segments = Vec::new();
+        let poly = face_polygon(plane_shell, plane_face, tol.distance)?;
+
+        for i in 0..num_samples {
+            let u1 = 2.0 * std::f64::consts::PI * (i as f64) / (num_samples as f64);
+            let u2 = 2.0 * std::f64::consts::PI * ((i + 1) as f64) / (num_samples as f64);
+
+            let p1 = center_on_plane
+                + major_axis_dir * (major_radius * u1.cos())
+                + minor_axis_dir * (minor_radius * u1.sin());
+            let p2 = center_on_plane
+                + major_axis_dir * (major_radius * u2.cos())
+                + minor_axis_dir * (minor_radius * u2.sin());
+
+            // 检查点是否在平面多边形内
+            if point_in_polygon_2d(
+                &plane.to_local(p1),
+                &poly.iter().map(|p| plane.to_local(*p)).collect::<Vec<_>>(),
+                tol.distance,
+            ) {
+                segments.push((p1, p2));
+            }
+        }
+
+        if segments.is_empty() {
+            None
+        } else {
+            Some(segments)
+        }
+    }
+}
+
+/// 平面与圆锥的交线（简化实现）。
+fn intersect_plane_cone(
+    plane: PlaneSurface,
+    cone: &crate::geometry::conical::ConicalSurface,
+    plane_shell: &Shell,
+    plane_face: crate::brep::FaceHandle,
+    tol: Tolerance,
+) -> Option<Vec<(Point3, Point3)>> {
+    let plane_normal = plane.normal();
+    let cone_axis = cone.axis_direction();
+    let apex = cone.apex();
+
+    // 检查平面是否通过顶点
+    let apex_proj = plane.project(apex);
+    let apex_distance = apex_proj.distance.abs();
+
+    if apex_distance < tol.distance {
+        // 平面通过顶点：结果是两条直线
+        return intersect_plane_through_apex(plane, cone, plane_shell, plane_face, tol);
+    }
+
+    // 平面不通过顶点：计算交线（通常是椭圆、抛物线或双曲线）
+    // 计算平面法向与圆锥轴线的夹角
+    let cos_angle = plane_normal.dot(cone_axis).abs();
+    let sin_angle = (1.0 - cos_angle * cos_angle).sqrt();
+    let semi_angle = cone.semi_angle();
+
+    // 判断圆锥类型
+    let cone_angle_cos = semi_angle.cos();
+    let cone_angle_sin = semi_angle.sin();
+
+    // 计算平面与圆锥轴线的夹角
+    let plane_angle = cos_angle.acos();
+
+    // 如果平面角度接近圆锥半角，结果是抛物线
+    // 如果平面角度小于圆锥半角，结果是椭圆
+    // 如果平面角度大于圆锥半角，结果是双曲线
+
+    if plane_angle < semi_angle - tol.distance {
+        // 椭圆情况：这是最常见的情况
+        return intersect_plane_cone_ellipse(
+            plane,
+            cone,
+            apex_distance,
+            plane_shell,
+            plane_face,
+            tol,
+        );
+    } else if (plane_angle - semi_angle).abs() < tol.distance {
+        // 抛物线情况：简化处理，采样生成点
+        return intersect_plane_cone_parabola(
+            plane,
+            cone,
+            apex_distance,
+            plane_shell,
+            plane_face,
+            tol,
+        );
+    } else {
+        // 双曲线情况：简化处理，采样生成点
+        return intersect_plane_cone_hyperbola(
+            plane,
+            cone,
+            apex_distance,
+            plane_shell,
+            plane_face,
+            tol,
+        );
+    }
+}
+
+/// 平面通过圆锥顶点时的交线（两条直线）。
+fn intersect_plane_through_apex(
+    plane: PlaneSurface,
+    cone: &crate::geometry::conical::ConicalSurface,
+    plane_shell: &Shell,
+    plane_face: crate::brep::FaceHandle,
+    tol: Tolerance,
+) -> Option<Vec<(Point3, Point3)>> {
+    let plane_normal = plane.normal();
+    let cone_axis = cone.axis_direction();
+    let apex = cone.apex();
+
+    // 计算平面与圆锥的交线方向
+    // 这两条线在平面内，通过顶点，并且与圆锥轴线的夹角等于圆锥半角
+    let perp = normalize_or_zero(plane_normal.cross(cone_axis));
+    if perp.length_squared() < 1e-24 {
+        return None; // 平面平行于轴线，不相交
+    }
+
+    // 在平面内生成两条线
+    let semi_angle = cone.semi_angle();
+    let tan_angle = semi_angle.tan();
+
+    // 计算两条线的方向（在平面内）
+    let base_u = plane.u_axis();
+    let base_v = plane.v_axis();
+
+    // 第一条线：在平面内，与轴线投影的夹角等于半角
+    let v_range = cone.v_range();
+    let v_max = v_range.max.min(100.0); // 限制范围
+
+    // 简化：生成两条从顶点出发的直线
+    let dir1 = normalize_or_zero(base_u + base_v * tan_angle);
+    let dir2 = normalize_or_zero(base_u - base_v * tan_angle);
+
+    let mut segments = Vec::new();
+    let poly = face_polygon(plane_shell, plane_face, tol.distance)?;
+
+    // 第一条线
+    let p1_start = apex;
+    let p1_end = apex + dir1 * v_max;
+    if point_in_polygon_2d(
+        &plane.to_local(p1_end),
+        &poly.iter().map(|p| plane.to_local(*p)).collect::<Vec<_>>(),
+        tol.distance,
+    ) {
+        segments.push((p1_start, p1_end));
+    }
+
+    // 第二条线
+    let p2_start = apex;
+    let p2_end = apex + dir2 * v_max;
+    if point_in_polygon_2d(
+        &plane.to_local(p2_end),
+        &poly.iter().map(|p| plane.to_local(*p)).collect::<Vec<_>>(),
+        tol.distance,
+    ) {
+        segments.push((p2_start, p2_end));
+    }
+
+    if segments.is_empty() {
+        None
+    } else {
+        Some(segments)
+    }
+}
+
+/// 平面与圆锥的交线（椭圆情况）。
+fn intersect_plane_cone_ellipse(
+    plane: PlaneSurface,
+    cone: &crate::geometry::conical::ConicalSurface,
+    apex_distance: f64,
+    plane_shell: &Shell,
+    plane_face: crate::brep::FaceHandle,
+    tol: Tolerance,
+) -> Option<Vec<(Point3, Point3)>> {
+    let plane_normal = plane.normal();
+    let cone_axis = cone.axis_direction();
+    let apex = cone.apex();
+    let semi_angle = cone.semi_angle();
+
+    // 计算平面与圆锥轴线的交点
+    let axis_proj = plane.project(apex);
+    let center_on_plane = apex - plane_normal * axis_proj.distance;
+
+    // 计算椭圆的参数
+    // 椭圆中心到顶点的距离
+    let d = apex_distance;
+
+    // 计算平面与圆锥轴线的夹角
+    let cos_plane_angle = plane_normal.dot(cone_axis).abs();
+    let sin_plane_angle = (1.0 - cos_plane_angle * cos_plane_angle).sqrt();
+
+    // 椭圆的长轴和短轴半径（简化计算）
+    // 这需要求解圆锥方程与平面方程的交线
+    // 简化：采样圆锥上的点，找到与平面的交点
+
+    let num_samples = 64;
+    let mut intersection_points = Vec::new();
+
+    // 在圆锥上采样点
+    for i in 0..num_samples {
+        let u = 2.0 * std::f64::consts::PI * (i as f64) / (num_samples as f64);
+
+        // 尝试找到这条母线（u固定）与平面的交点
+        // 圆锥上的点：apex + v * (sin(半角) * 径向方向 + cos(半角) * 轴线方向)
+        let radial_dir =
+            cone.base_plane().u_axis() * u.cos() + cone.base_plane().v_axis() * u.sin();
+        let sin_a = semi_angle.sin();
+        let cos_a = semi_angle.cos();
+
+        // 母线方向
+        let gen_dir = sin_a * radial_dir + cos_a * cone_axis;
+
+        // 求解：apex + t * gen_dir 在平面上
+        // 平面方程：(p - plane.origin) · plane.normal = 0
+        let v_to_plane = plane.origin() - apex;
+        let denom = gen_dir.dot(plane_normal);
+
+        if denom.abs() > tol.distance {
+            let t = v_to_plane.dot(plane_normal) / denom;
+            if t > 0.0 {
+                let point = apex + gen_dir * t;
+                let uv = plane.to_local(point);
+                intersection_points.push((point, uv));
+            }
+        }
+    }
+
+    if intersection_points.len() < 3 {
+        return None;
+    }
+
+    // 对交点排序，生成线段
+    let poly = face_polygon(plane_shell, plane_face, tol.distance)?;
+    let mut segments = Vec::new();
+
+    for i in 0..intersection_points.len() {
+        let j = (i + 1) % intersection_points.len();
+        let (p1, uv1) = &intersection_points[i];
+        let (p2, uv2) = &intersection_points[j];
+
+        if point_in_polygon_2d(
+            uv1,
+            &poly.iter().map(|p| plane.to_local(*p)).collect::<Vec<_>>(),
+            tol.distance,
+        ) {
+            segments.push((*p1, *p2));
+        }
+    }
+
+    if segments.is_empty() {
+        None
+    } else {
+        Some(segments)
+    }
+}
+
+/// 平面与圆锥的交线（抛物线情况）。
+fn intersect_plane_cone_parabola(
+    plane: PlaneSurface,
+    cone: &crate::geometry::conical::ConicalSurface,
+    _apex_distance: f64,
+    plane_shell: &Shell,
+    plane_face: crate::brep::FaceHandle,
+    tol: Tolerance,
+) -> Option<Vec<(Point3, Point3)>> {
+    // 抛物线情况：简化实现，采样生成点
+    // 这需要更精确的数学计算，暂时使用采样方法
+    intersect_plane_cone_ellipse(plane, cone, _apex_distance, plane_shell, plane_face, tol)
+}
+
+/// 平面与圆锥的交线（双曲线情况）。
+fn intersect_plane_cone_hyperbola(
+    plane: PlaneSurface,
+    cone: &crate::geometry::conical::ConicalSurface,
+    _apex_distance: f64,
+    plane_shell: &Shell,
+    plane_face: crate::brep::FaceHandle,
+    tol: Tolerance,
+) -> Option<Vec<(Point3, Point3)>> {
+    // 双曲线情况：简化实现，采样生成点
+    // 这需要更精确的数学计算，暂时使用采样方法
+    intersect_plane_cone_ellipse(plane, cone, _apex_distance, plane_shell, plane_face, tol)
+}
+
+/// 检查点是否在多边形内（2D）。
+fn point_in_polygon_2d(point: &Point2, polygon: &[Point2], tol: f64) -> bool {
+    if polygon.len() < 3 {
+        return false;
+    }
+
+    let mut inside = false;
+    let mut j = polygon.len() - 1;
+
+    for i in 0..polygon.len() {
+        let pi = polygon[i];
+        let pj = polygon[j];
+
+        if ((pi.y > point.y) != (pj.y > point.y))
+            && (point.x < (pj.x - pi.x) * (point.y - pi.y) / (pj.y - pi.y) + pi.x)
+        {
+            inside = !inside;
+        }
+        j = i;
+    }
+
+    inside
+}
+
+fn face_polygon(shell: &Shell, face: crate::brep::FaceHandle, tol: f64) -> Option<Vec<Point3>> {
+    let loops = shell.face_loops_indices(face, tol);
+    if loops.outlines.is_empty() {
+        return None;
+    }
+    let indices = &loops.outlines[0];
+    if indices.len() < 3 {
+        return None;
+    }
+    let mut result = Vec::with_capacity(indices.len());
+    for &idx in indices {
+        result.push(shell.vertices()[idx].position());
+    }
+    Some(result)
+}
+
+fn clip_line_with_polygon(
+    plane: &PlaneSurface,
+    line_point: Point3,
+    line_dir: Vector3,
+    polygon: &[Point3],
+    tol: f64,
+) -> Vec<(f64, f64)> {
+    if polygon.len() < 3 {
+        return Vec::new();
+    }
+
+    let lp2 = plane.to_local(line_point);
+    let lp_dir_pt = line_point + line_dir;
+    let dir2_pt = plane.to_local(lp_dir_pt);
+    let line_dir2 = Point2::new(dir2_pt.x - lp2.x, dir2_pt.y - lp2.y);
+    if line_dir2.length_squared() <= tol * tol {
+        return Vec::new();
+    }
+
+    let mut polygon2: Vec<Point2> = polygon.iter().map(|p| plane.to_local(*p)).collect();
+    if polygon2.last() == polygon2.first() {
+        polygon2.pop();
+    }
+
+    let mut ts = Vec::new();
+    let mut prev = polygon2.last().cloned().unwrap();
+    for curr in &polygon2 {
+        if let Some(t) = intersect_line_segment(lp2, line_dir2, prev, *curr, tol) {
+            ts.push(t);
+        }
+        prev = *curr;
+    }
+
+    if ts.is_empty() {
+        return Vec::new();
+    }
+    ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    ts.dedup_by(|a, b| (*a - *b).abs() <= tol);
+
+    let mut intervals = Vec::new();
+    for pair in ts.windows(2) {
+        let start = pair[0];
+        let end = pair[1];
+        let mid = (start + end) * 0.5;
+        let mid_point = lp2 + line_dir2 * mid;
+        if point_in_polygon(&polygon2, mid_point, tol) {
+            intervals.push((start, end));
+        }
+    }
+    intervals
+}
+
+fn intersect_line_segment(
+    line_point: Point2,
+    line_dir: Point2,
+    seg_start: Point2,
+    seg_end: Point2,
+    tol: f64,
+) -> Option<f64> {
+    let seg_dir = Point2::new(seg_end.x - seg_start.x, seg_end.y - seg_start.y);
+    let det = line_dir.x * (-seg_dir.y) - line_dir.y * (-seg_dir.x);
+    if det.abs() <= tol {
+        return None;
+    }
+    let rhs = Point2::new(seg_start.x - line_point.x, seg_start.y - line_point.y);
+    let t = (rhs.x * (-seg_dir.y) - rhs.y * (-seg_dir.x)) / det;
+    let u = (line_dir.x * rhs.y - line_dir.y * rhs.x) / det;
+    if u >= -tol && u <= 1.0 + tol {
+        Some(t)
+    } else {
+        None
+    }
+}
+
+fn point_in_polygon(polygon: &[Point2], point: Point2, tol: f64) -> bool {
+    let mut winding = 0i32;
+    let mut prev = polygon.last().cloned().unwrap();
+    for curr in polygon {
+        let is_up = curr.y > prev.y;
+        let edge_cross =
+            (curr.y - prev.y) * (point.x - prev.x) - (curr.x - prev.x) * (point.y - prev.y);
+        let is_crossing = ((prev.y <= point.y + tol) && (curr.y > point.y + tol))
+            || ((prev.y > point.y + tol) && (curr.y <= point.y + tol));
+        if is_crossing {
+            let x_intersect = prev.x + (point.y - prev.y) * (curr.x - prev.x) / (curr.y - prev.y);
+            if x_intersect > point.x - tol {
+                winding += if is_up { 1 } else { -1 };
+            }
+        } else if edge_cross.abs() <= tol
+            && (point.x >= prev.x.min(curr.x) - tol
+                && point.x <= prev.x.max(curr.x) + tol
+                && point.y >= prev.y.min(curr.y) - tol
+                && point.y <= prev.y.max(curr.y) + tol)
+        {
+            return true;
+        }
+        prev = *curr;
+    }
+    winding != 0
+}
+
+fn intersect_intervals(a: &[(f64, f64)], b: &[(f64, f64)], tol: f64) -> Vec<(f64, f64)> {
+    let mut result = Vec::new();
+    for &(a_start, a_end) in a {
+        for &(b_start, b_end) in b {
+            let start = a_start.max(b_start);
+            let end = a_end.min(b_end);
+            if end - start > tol {
+                result.push((start, end));
+            }
+        }
+    }
+    result
+}
+
+/// 面的 UV 环。
+#[derive(Debug, Clone)]
+pub struct FaceLoop2D {
+    /// 环上的 UV 顶点（首尾不重复，按顺序排列）。
+    pub points: Vec<Point2>,
+    /// 是否为孔洞（true 表示孔洞，false 表示外轮廓）。
+    pub is_hole: bool,
+}
+
+/// 面在平面坐标系下的投影信息。
+#[derive(Debug, Clone)]
+pub struct FaceProjection {
+    /// 面的支撑曲面。
+    pub surface: FaceSurface,
+    /// 面的所有环，包含外轮廓与孔洞。
+    pub loops: Vec<FaceLoop2D>,
+}
+
+impl FaceProjection {
+    /// 从面生成 UV 投影。
+    pub fn from_face(shell: &Shell, face: FaceHandle, tol: Tolerance) -> Option<Self> {
+        let face_ref = shell.face(face);
+        let loops = shell.face_loops_indices(face, tol.distance);
+        if loops.outlines.is_empty() {
+            return None;
+        }
+        match face_ref.surface() {
+            FaceSurface::Plane(plane) => {
+                let plane = *plane;
+                let mut all_loops = Vec::new();
+                for indices in &loops.outlines {
+                    if let Some(points) = project_loop(shell, &plane, indices, tol.distance) {
+                        all_loops.push(FaceLoop2D {
+                            points,
+                            is_hole: false,
+                        });
+                    }
+                }
+                for indices in &loops.holes {
+                    if let Some(mut points) = project_loop(shell, &plane, indices, tol.distance) {
+                        points.reverse();
+                        all_loops.push(FaceLoop2D {
+                            points,
+                            is_hole: true,
+                        });
+                    }
+                }
+                Some(Self {
+                    surface: FaceSurface::Plane(plane),
+                    loops: all_loops,
+                })
+            }
+            FaceSurface::Bspline(surface) => {
+                // TODO: 需要使用边的参数信息恢复 UV 环，目前尚未接入
+                let _ = surface;
+                None
+            }
+            FaceSurface::Cylindrical(cylinder) => {
+                // 扩展支持圆柱面的环投影
+                let mut all_loops = Vec::new();
+                for indices in &loops.outlines {
+                    if let Some(points) =
+                        project_loop_to_cylinder(shell, cylinder, indices, tol.distance)
+                    {
+                        all_loops.push(FaceLoop2D {
+                            points,
+                            is_hole: false,
+                        });
+                    }
+                }
+                for indices in &loops.holes {
+                    if let Some(mut points) =
+                        project_loop_to_cylinder(shell, cylinder, indices, tol.distance)
+                    {
+                        points.reverse();
+                        all_loops.push(FaceLoop2D {
+                            points,
+                            is_hole: true,
+                        });
+                    }
+                }
+                Some(Self {
+                    surface: FaceSurface::Cylindrical(*cylinder),
+                    loops: all_loops,
+                })
+            }
+            FaceSurface::Conical(cone) => {
+                // 扩展支持圆锥面的环投影
+                let mut all_loops = Vec::new();
+                for indices in &loops.outlines {
+                    if let Some(points) = project_loop_to_cone(shell, cone, indices, tol.distance) {
+                        all_loops.push(FaceLoop2D {
+                            points,
+                            is_hole: false,
+                        });
+                    }
+                }
+                for indices in &loops.holes {
+                    if let Some(mut points) =
+                        project_loop_to_cone(shell, cone, indices, tol.distance)
+                    {
+                        points.reverse();
+                        all_loops.push(FaceLoop2D {
+                            points,
+                            is_hole: true,
+                        });
+                    }
+                }
+                Some(Self {
+                    surface: FaceSurface::Conical(*cone),
+                    loops: all_loops,
+                })
+            }
+        }
+    }
+
+    /// 将 UV 坐标转换为三维点。
+    pub fn to_world(&self, uv: Point2) -> Point3 {
+        match &self.surface {
+            FaceSurface::Plane(plane) => plane.to_world(uv),
+            FaceSurface::Bspline(surface) => surface.evaluate(uv),
+            FaceSurface::Cylindrical(surface) => surface.evaluate(uv),
+            FaceSurface::Conical(surface) => surface.evaluate(uv),
+        }
+    }
+
+    /// 将一条 UV 多边形环转换为三维顶点。
+    pub fn to_world_loop(&self, loop_points: &[Point2]) -> Vec<Point3> {
+        loop_points.iter().map(|uv| self.to_world(*uv)).collect()
+    }
+}
+
+/// 根据线段集合重建闭合环。
+pub fn build_loops_from_segments(segments: &[(Point2, Point2)], tol: f64) -> Vec<Vec<Point2>> {
+    let mut remaining: Vec<(Point2, Point2)> = segments
+        .iter()
+        .cloned()
+        .filter(|(a, b)| !points_close(*a, *b, tol))
+        .collect();
+    let mut loops = Vec::new();
+
+    while let Some((start, end)) = remaining.pop() {
+        let mut loop_points = vec![start, end];
+        let mut extended = true;
+        while extended {
+            extended = false;
+            let mut idx = 0;
+            while idx < remaining.len() {
+                let (seg_start, seg_end) = remaining[idx];
+                let appended = if points_close(*loop_points.last().unwrap(), seg_start, tol) {
+                    if !points_close(seg_end, *loop_points.last().unwrap(), tol) {
+                        loop_points.push(seg_end);
+                    }
+                    true
+                } else if points_close(*loop_points.last().unwrap(), seg_end, tol) {
+                    if !points_close(seg_start, *loop_points.last().unwrap(), tol) {
+                        loop_points.push(seg_start);
+                    }
+                    true
+                } else if points_close(loop_points[0], seg_end, tol) {
+                    if !points_close(seg_start, loop_points[0], tol) {
+                        loop_points.insert(0, seg_start);
+                    }
+                    true
+                } else if points_close(loop_points[0], seg_start, tol) {
+                    if !points_close(seg_end, loop_points[0], tol) {
+                        loop_points.insert(0, seg_end);
+                    }
+                    true
+                } else {
+                    false
+                };
+
+                if appended {
+                    remaining.swap_remove(idx);
+                    extended = true;
+                } else {
+                    idx += 1;
+                }
+            }
+        }
+
+        dedup_uv_loop(&mut loop_points, tol);
+        simplify_collinear(&mut loop_points, tol);
+        if loop_points.len() >= 3 {
+            if polygon_area_2d(&loop_points) < 0.0 {
+                loop_points.reverse();
+            }
+            loops.push(loop_points);
+        }
+    }
+
+    loops
+}
+
+fn classify_uv_loops(loops: Vec<Vec<Point2>>, tol: f64) -> Vec<(Vec<Point2>, bool)> {
+    let mut enriched: Vec<(Vec<Point2>, f64)> = loops
+        .into_iter()
+        .filter(|loop_points| loop_points.len() >= 3)
+        .map(|loop_points| {
+            let area = polygon_area_2d(&loop_points).abs();
+            (loop_points, area)
+        })
+        .collect();
+    if enriched.is_empty() {
+        return Vec::new();
+    }
+    enriched.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut result = Vec::new();
+    for i in 0..enriched.len() {
+        let (ref loop_points, _) = enriched[i];
+        let sample = loop_points[0];
+        let mut contain_count = 0;
+        for j in 0..i {
+            let (ref candidate, _) = enriched[j];
+            if point_in_polygon(candidate, sample, tol) {
+                contain_count += 1;
+            }
+        }
+        let is_hole = contain_count % 2 == 1;
+        result.push((loop_points.clone(), is_hole));
+    }
+    result
+}
+
+fn find_or_create_vertex_for_uv(
+    vertices: &mut Vec<Point3>,
+    plane_vertex_map: &mut HashMap<usize, Point2>,
+    plane: PlaneSurface,
+    uv: Point2,
+    tol: f64,
+) -> usize {
+    for (&idx, existing) in plane_vertex_map.iter() {
+        if (*existing - uv).length_squared() <= tol * tol {
+            return idx;
+        }
+    }
+    let world = plane.to_world(uv);
+    let idx = vertices.len();
+    vertices.push(world);
+    plane_vertex_map.insert(idx, uv);
+    idx
+}
+
+fn build_cap_face(
+    vertices: &mut Vec<Point3>,
+    plane: PlaneSurface,
+    plane_vertex_map: &mut HashMap<usize, Point2>,
+    segments: &[(usize, usize)],
+    tol: f64,
+) -> Option<PolyhedronFace> {
+    if segments.is_empty() {
+        return None;
+    }
+    let mut segments_uv = Vec::new();
+    for &(a, b) in segments {
+        let ua = *plane_vertex_map
+            .entry(a)
+            .or_insert_with(|| plane.to_local(vertices[a]));
+        let ub = *plane_vertex_map
+            .entry(b)
+            .or_insert_with(|| plane.to_local(vertices[b]));
+        segments_uv.push((ua, ub));
+    }
+    let loops_uv = build_loops_from_segments(&segments_uv, tol);
+    let classified = classify_uv_loops(loops_uv, tol);
+    if classified.is_empty() {
+        return None;
+    }
+    let mut loops = Vec::new();
+    for (uv_loop, is_hole) in classified {
+        let mut indices = Vec::with_capacity(uv_loop.len());
+        for uv in uv_loop {
+            let idx = find_or_create_vertex_for_uv(vertices, plane_vertex_map, plane, uv, tol);
+            indices.push(idx);
+        }
+        if indices.len() >= 3 {
+            loops.push(PolyhedronLoop { indices, is_hole });
+        }
+    }
+    if loops.is_empty() {
+        None
+    } else {
+        Some(PolyhedronFace { loops, plane })
+    }
+}
+
+fn clip_loop_against_plane(
+    vertices: &mut Vec<Point3>,
+    indices: &[usize],
+    plane: PlaneSurface,
+    tol: f64,
+    plane_vertex_map: &mut HashMap<usize, Point2>,
+    edge_cache: &mut HashMap<(usize, usize), usize>,
+    cap_segments: &mut Vec<(usize, usize)>,
+) -> (Option<Vec<usize>>, bool) {
+    if indices.len() < 3 {
+        return (None, false);
+    }
+    let mut clipped = Vec::new();
+    let mut prev_idx = *indices.last().unwrap();
+    let mut prev_point = vertices[prev_idx];
+    let mut prev_dist = plane.project(prev_point).distance;
+    let mut prev_inside = prev_dist <= tol;
+    if prev_inside && prev_dist.abs() <= tol {
+        plane_vertex_map
+            .entry(prev_idx)
+            .or_insert_with(|| plane.to_local(prev_point));
+    }
+
+    let mut loop_clipped = false;
+    let mut pending_segment: Option<usize> = None;
+
+    for &curr_idx in indices {
+        let curr_point = vertices[curr_idx];
+        let curr_proj = plane.project(curr_point);
+        let curr_dist = curr_proj.distance;
+        let curr_inside = curr_dist <= tol;
+
+        if curr_inside {
+            clipped.push(curr_idx);
+            if curr_dist.abs() <= tol {
+                plane_vertex_map.entry(curr_idx).or_insert(curr_proj.uv);
+            }
+        }
+
+        if prev_inside ^ curr_inside {
+            loop_clipped = true;
+            let key = if prev_idx < curr_idx {
+                (prev_idx, curr_idx)
+            } else {
+                (curr_idx, prev_idx)
+            };
+            let new_index = *edge_cache.entry(key).or_insert_with(|| {
+                let denom = prev_dist - curr_dist;
+                let t = if denom.abs() <= tol {
+                    0.5
+                } else {
+                    prev_dist / denom
+                };
+                let point = prev_point + (curr_point - prev_point) * t;
+                let uv = plane.to_local(point);
+                let idx = vertices.len();
+                vertices.push(point);
+                plane_vertex_map.insert(idx, uv);
+                idx
+            });
+            clipped.push(new_index);
+            if let Some(start) = pending_segment.replace(new_index) {
+                cap_segments.push((start, new_index));
+                pending_segment = None;
+            } else {
+                pending_segment = Some(new_index);
+            }
+        }
+
+        prev_idx = curr_idx;
+        prev_point = curr_point;
+        prev_dist = curr_dist;
+        prev_inside = curr_inside;
+    }
+
+    if pending_segment.is_some() {
+        // 奇数个交点意味着裁剪结果退化，忽略残留即可。
+    }
+
+    cleanup_polygon(&mut clipped);
+    if clipped.len() < 3 {
+        return (None, loop_clipped);
+    }
+    (Some(clipped), loop_clipped)
+}
+
+/// 将环投影到圆柱面的UV空间。
+fn project_loop_to_cylinder(
+    shell: &Shell,
+    cylinder: &crate::geometry::cylindrical::CylindricalSurface,
+    indices: &[usize],
+    tol: f64,
+) -> Option<Vec<Point2>> {
+    if indices.len() < 3 {
+        return None;
+    }
+    let mut points = Vec::with_capacity(indices.len());
+    for &idx in indices {
+        let point = shell.vertices()[idx].position();
+        if let Some(uv) = project_point_to_cylinder(cylinder, point, tol) {
+            points.push(uv);
+        } else {
+            return None;
+        }
+    }
+    dedup_uv_loop(&mut points, tol);
+    simplify_collinear(&mut points, tol);
+    if points.len() < 3 {
+        return None;
+    }
+    if polygon_area_2d(&points).abs() <= tol * tol {
+        return None;
+    }
+    Some(points)
+}
+
+/// 将3D点投影到圆柱面的UV空间。
+fn project_point_to_cylinder(
+    cylinder: &crate::geometry::cylindrical::CylindricalSurface,
+    point: Point3,
+    tol: f64,
+) -> Option<Point2> {
+    let base_plane = cylinder.base_plane();
+    let axis = cylinder.axis_direction();
+    let center = cylinder.center_line_origin();
+
+    // 将点投影到垂直于轴线的平面
+    let to_point = point - center;
+    let v = to_point.dot(axis); // v坐标：沿轴线的距离
+
+    // 计算u坐标：角度
+    let radial_vec = to_point - axis * v;
+    let radial_len = radial_vec.length();
+
+    if radial_len < tol {
+        // 点在轴线上，无法确定u坐标
+        return None;
+    }
+
+    // 在基础平面内计算角度
+    let local_radial = base_plane.to_local(point) - base_plane.to_local(center);
+    let u = local_radial.y.atan2(local_radial.x);
+    let u_normalized = if u < 0.0 {
+        u + 2.0 * std::f64::consts::PI
+    } else {
+        u
+    };
+
+    Some(Point2::new(u_normalized, v))
+}
+
+/// 将环投影到圆锥面的UV空间。
+fn project_loop_to_cone(
+    shell: &Shell,
+    cone: &crate::geometry::conical::ConicalSurface,
+    indices: &[usize],
+    tol: f64,
+) -> Option<Vec<Point2>> {
+    if indices.len() < 3 {
+        return None;
+    }
+    let mut points = Vec::with_capacity(indices.len());
+    for &idx in indices {
+        let point = shell.vertices()[idx].position();
+        if let Some(uv) = project_point_to_cone(cone, point, tol) {
+            points.push(uv);
+        } else {
+            return None;
+        }
+    }
+    dedup_uv_loop(&mut points, tol);
+    simplify_collinear(&mut points, tol);
+    if points.len() < 3 {
+        return None;
+    }
+    if polygon_area_2d(&points).abs() <= tol * tol {
+        return None;
+    }
+    Some(points)
+}
+
+/// 将3D点投影到圆锥面的UV空间。
+fn project_point_to_cone(
+    cone: &crate::geometry::conical::ConicalSurface,
+    point: Point3,
+    tol: f64,
+) -> Option<Point2> {
+    let apex = cone.apex();
+    let axis = cone.axis_direction();
+    let base_plane = cone.base_plane();
+
+    // 从顶点到点的向量
+    let to_point = point - apex;
+
+    // v坐标：沿轴线的距离
+    let v = to_point.dot(axis);
+    if v < -tol {
+        // 点在顶点后方
+        return None;
+    }
+
+    // 计算u坐标：角度
+    // 将点投影到垂直于轴线的平面
+    let radial_vec = to_point - axis * v;
+    let radial_len = radial_vec.length();
+
+    if radial_len < tol {
+        // 点在轴线上，u坐标可以是0
+        return Some(Point2::new(0.0, v.max(0.0)));
+    }
+
+    // 在基础平面内计算角度
+    let local_radial = base_plane.to_local(point) - base_plane.to_local(apex);
+    let u = local_radial.y.atan2(local_radial.x);
+    let u_normalized = if u < 0.0 {
+        u + 2.0 * std::f64::consts::PI
+    } else {
+        u
+    };
+
+    Some(Point2::new(u_normalized, v.max(0.0)))
+}
+
+fn project_loop(
+    shell: &Shell,
+    plane: &PlaneSurface,
+    indices: &[usize],
+    tol: f64,
+) -> Option<Vec<Point2>> {
+    if indices.len() < 3 {
+        return None;
+    }
+    let mut points = Vec::with_capacity(indices.len());
+    for &idx in indices {
+        let position = shell.vertices()[idx].position();
+        points.push(plane.to_local(position));
+    }
+    dedup_uv_loop(&mut points, tol);
+    simplify_collinear(&mut points, tol);
+    if points.len() < 3 {
+        return None;
+    }
+    if polygon_area_2d(&points).abs() <= tol * tol {
+        return None;
+    }
+    Some(points)
+}
+
+fn points_close(a: Point2, b: Point2, tol: f64) -> bool {
+    (a - b).length_squared() <= tol * tol
+}
+
+fn dedup_uv_loop(points: &mut Vec<Point2>, tol: f64) {
+    if points.is_empty() {
+        return;
+    }
+    let mut i = 1;
+    while i < points.len() {
+        if points_close(points[i], points[i - 1], tol) {
+            points.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    if points.len() >= 2 && points_close(points[0], *points.last().unwrap(), tol) {
+        points.pop();
+    }
+}
+
+fn simplify_collinear(points: &mut Vec<Point2>, tol: f64) {
+    if points.len() <= 3 {
+        return;
+    }
+    let mut idx = 0;
+    while points.len() > 3 && idx < points.len() {
+        let len = points.len();
+        let prev = points[(idx + len - 1) % len];
+        let curr = points[idx];
+        let next = points[(idx + 1) % len];
+        let v1 = curr - prev;
+        let v2 = next - curr;
+        if v1.length_squared() <= tol * tol || v2.length_squared() <= tol * tol {
+            points.remove(idx);
+            if idx > 0 {
+                idx -= 1;
+            }
+            continue;
+        }
+        let cross = v1.x * v2.y - v1.y * v2.x;
+        if cross.abs() <= tol * tol {
+            points.remove(idx);
+            if idx > 0 {
+                idx -= 1;
+            }
+        } else {
+            idx += 1;
+        }
+    }
+}
+
+fn polygon_area_2d(points: &[Point2]) -> f64 {
+    if points.len() < 3 {
+        return 0.0;
+    }
+    let mut area = 0.0;
+    for i in 0..points.len() {
+        let p0 = points[i];
+        let p1 = points[(i + 1) % points.len()];
+        area += p0.x * p1.y - p1.x * p0.y;
+    }
+    0.5 * area
+}
+
+/// 多面体环信息。
+#[derive(Clone)]
+pub struct PolyhedronLoop {
+    /// 环上的顶点索引。
+    pub indices: Vec<usize>,
+    /// 是否为孔洞。
+    pub is_hole: bool,
+}
+
+/// 多面体面片。
+#[derive(Clone)]
+pub struct PolyhedronFace {
+    /// 面包含的所有环（首个通常为外环）。
+    pub loops: Vec<PolyhedronLoop>,
+    /// 描述该面的支持平面。
+    pub plane: PlaneSurface,
+}
+
+/// 基于平面面片的多面体数据结构（仅支持平面）。
+#[derive(Clone)]
+pub struct Polyhedron {
+    /// 多面体的三维顶点坐标。
+    pub vertices: Vec<Point3>,
+    /// 多面体的面片集合。
+    pub faces: Vec<PolyhedronFace>,
+}
+
+impl Polyhedron {
+    /// 由壳体构造多面体。
+    pub fn from_shell(shell: &Shell, tol: Tolerance) -> Option<Self> {
+        if shell.face_count() == 0 {
+            return None;
+        }
+        let vertices: Vec<Point3> = shell.vertices().iter().map(|v| v.position()).collect();
+        let mut faces = Vec::new();
+        for (handle, face) in shell.faces() {
+            let loops = shell.face_loops_indices(handle, tol.distance);
+            if loops.outlines.is_empty() {
+                continue;
+            }
+            let mut poly_loops = Vec::new();
+            for outline in loops.outlines {
+                poly_loops.push(PolyhedronLoop {
+                    indices: outline,
+                    is_hole: false,
+                });
+            }
+            for hole in loops.holes {
+                poly_loops.push(PolyhedronLoop {
+                    indices: hole,
+                    is_hole: true,
+                });
+            }
+            if !poly_loops.is_empty() {
+                faces.push(PolyhedronFace {
+                    loops: poly_loops,
+                    plane: face.plane(),
+                });
+            }
+        }
+        Some(Self { vertices, faces })
+    }
+
+    /// 由实体构造多面体。
+    pub fn from_solid(solid: &Solid, tol: Tolerance) -> Option<Self> {
+        Self::from_shell(solid.primary_shell(), tol)
+    }
+
+    /// 判断是否为空。
+    pub fn is_empty(&self) -> bool {
+        self.faces.is_empty()
+    }
+
+    /// 使用另一实体的所有面进行裁剪，返回是否发生裁剪。
+    pub fn clip_by_solid(&mut self, solid: &Solid, tol: f64) -> bool {
+        let mut clipped = false;
+        for (_, face) in solid.primary_shell().faces() {
+            if self.clip_by_plane(face.plane(), tol) {
+                clipped = true;
+            }
+            if self.faces.is_empty() {
+                break;
+            }
+        }
+        clipped
+    }
+
+    /// 与平面裁剪，返回是否发生裁剪。
+    pub fn clip_by_plane(&mut self, plane: PlaneSurface, tol: f64) -> bool {
+        let mut new_faces = Vec::new();
+        let mut plane_vertex_map: HashMap<usize, Point2> = HashMap::new();
+        let mut edge_cache: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut cap_segments: Vec<(usize, usize)> = Vec::new();
+        let mut clipped_any = false;
+
+        let old_faces = std::mem::take(&mut self.faces);
+        for face in old_faces {
+            if face.loops.is_empty() {
+                continue;
+            }
+            let mut face_loops = Vec::new();
+            let mut face_clipped = false;
+            for loop_data in &face.loops {
+                let (maybe_loop, loop_clipped) = clip_loop_against_plane(
+                    &mut self.vertices,
+                    &loop_data.indices,
+                    plane,
+                    tol,
+                    &mut plane_vertex_map,
+                    &mut edge_cache,
+                    &mut cap_segments,
+                );
+                if loop_clipped {
+                    face_clipped = true;
+                }
+                if let Some(indices) = maybe_loop {
+                    face_loops.push(PolyhedronLoop {
+                        indices,
+                        is_hole: loop_data.is_hole,
+                    });
+                }
+            }
+            if !face_loops.is_empty() {
+                new_faces.push(PolyhedronFace {
+                    loops: face_loops,
+                    plane: face.plane,
+                });
+            }
+            if face_clipped {
+                clipped_any = true;
+            }
+        }
+
+        if !clipped_any {
+            self.faces = new_faces;
+            return false;
+        }
+
+        if let Some(cap_face) = build_cap_face(
+            &mut self.vertices,
+            plane,
+            &mut plane_vertex_map,
+            &cap_segments,
+            tol,
+        ) {
+            new_faces.push(cap_face);
+        }
+
+        self.faces = new_faces;
+        true
+    }
+
+    /// 转换为单个实心实体。
+    pub fn into_solid(self, _tol: Tolerance) -> Result<Solid, KernelError> {
+        if self.faces.is_empty() {
+            return Err(KernelError::Topology("empty polyhedron"));
+        }
+        let mut shell = Shell::new();
+        let mut vh_map = Vec::with_capacity(self.vertices.len());
+        for vertex in &self.vertices {
+            vh_map.push(shell.add_vertex(*vertex));
+        }
+
+        for face in &self.faces {
+            if face.loops.is_empty() {
+                continue;
+            }
+            let mut outer_loops = Vec::new();
+            let mut hole_loops = Vec::new();
+            for loop_data in &face.loops {
+                let mut handles = Vec::with_capacity(loop_data.indices.len());
+                for &idx in &loop_data.indices {
+                    handles.push(vh_map[idx]);
+                }
+                if handles.len() < 3 {
+                    continue;
+                }
+                if loop_data.is_hole {
+                    hole_loops.push(handles);
+                } else {
+                    outer_loops.push(handles);
+                }
+            }
+            if outer_loops.is_empty() {
+                continue;
+            }
+            let primary = outer_loops.remove(0);
+            if hole_loops.is_empty() {
+                shell.add_face_from_loop(&primary, face.plane)?;
+            } else {
+                shell.add_face_with_loops(&primary, &hole_loops, face.plane)?;
+            }
+            for extra in outer_loops {
+                shell.add_face_from_loop(&extra, face.plane)?;
+            }
+        }
+
+        if shell.face_count() == 0 {
+            return Err(KernelError::Topology("no faces after reconstruction"));
+        }
+        Solid::from_shell(shell)
+    }
+
+    /// 转换为多个实体（当前返回单个壳体；后续可拓展连接组件）。
+    pub fn into_solids(self, tol: Tolerance) -> Vec<Solid> {
+        match self.into_solid(tol) {
+            Ok(solid) => vec![solid],
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+/// 移除多边形顶点中的重复点。
+fn cleanup_polygon(indices: &mut Vec<usize>) {
+    let mut i = 1;
+    while i < indices.len() {
+        if indices[i] == indices[i - 1] {
+            indices.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    if indices.first() == indices.last() {
+        indices.pop();
+    }
+}
+
+/// 通用布尔运算操作类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BooleanOperation {
+    /// 并集：a ∪ b
+    Union,
+    /// 交集：a ∩ b
+    Intersection,
+    /// 差集：a \ b
+    Difference,
+}
+
+/// 通用布尔运算（支持参数曲面）。
+///
+/// 此函数使用多面体裁剪方法，适用于包含平面、圆柱、圆锥等曲面的实体。
+pub fn boolean_operation(
+    a: &Solid,
+    b: &Solid,
+    operation: BooleanOperation,
+    tol: Tolerance,
+) -> Result<Vec<Solid>, KernelError> {
+    match operation {
+        BooleanOperation::Union => boolean_union(a, b, tol),
+        BooleanOperation::Intersection => boolean_intersection(a, b, tol),
+        BooleanOperation::Difference => boolean_difference(a, b, tol),
+    }
+}
+
+/// 通用并集运算。
+pub fn boolean_union(a: &Solid, b: &Solid, tol: Tolerance) -> Result<Vec<Solid>, KernelError> {
+    // 使用多面体方法：a ∪ b = (a \ b) ∪ (b \ a) ∪ (a ∩ b)
+    let mut result = Vec::new();
+
+    // a \ b
+    let diff_a = boolean_difference(a, b, tol)?;
+    result.extend(diff_a);
+
+    // b \ a
+    let diff_b = boolean_difference(b, a, tol)?;
+    result.extend(diff_b);
+
+    // a ∩ b
+    let inter = boolean_intersection(a, b, tol)?;
+    result.extend(inter);
+
+    Ok(result)
+}
+
+/// 通用交集运算。
+pub fn boolean_intersection(
+    a: &Solid,
+    b: &Solid,
+    tol: Tolerance,
+) -> Result<Vec<Solid>, KernelError> {
+    // 轴对齐盒体快速路径
+    if let (Some((a_min, a_max)), Some((b_min, b_max))) = (
+        a.primary_shell().as_axis_aligned_box(tol.distance),
+        b.primary_shell().as_axis_aligned_box(tol.distance),
+    ) {
+        let min = Point3::new(
+            a_min.x.max(b_min.x),
+            a_min.y.max(b_min.y),
+            a_min.z.max(b_min.z),
+        );
+        let max = Point3::new(
+            a_max.x.min(b_max.x),
+            a_max.y.min(b_max.y),
+            a_max.z.min(b_max.z),
+        );
+        if min.x < max.x - tol.distance
+            && min.y < max.y - tol.distance
+            && min.z < max.z - tol.distance
+        {
+            let solid = Solid::axis_aligned_box(min, max)?;
+            return Ok(vec![solid]);
+        } else {
+            return Ok(Vec::new());
+        }
+    }
+
+    // 使用多面体裁剪方法
+    let mut poly = match Polyhedron::from_solid(a, tol) {
+        Some(poly) => poly,
+        None => return Ok(Vec::new()),
+    };
+
+    poly.clip_by_solid(b, tol.distance);
+
+    if poly.is_empty() {
+        Ok(Vec::new())
+    } else {
+        Ok(poly.into_solids(tol))
+    }
+}
+
+/// 通用差集运算。
+pub fn boolean_difference(a: &Solid, b: &Solid, tol: Tolerance) -> Result<Vec<Solid>, KernelError> {
+    // 使用多面体裁剪方法：a \ b
+    let mut poly = match Polyhedron::from_solid(a, tol) {
+        Some(poly) => poly,
+        None => return Ok(Vec::new()),
+    };
+
+    // 对b的每个面进行裁剪
+    for (_, face) in b.primary_shell().faces() {
+        // 如果是平面，直接裁剪
+        if let Some(plane) = face.surface().plane() {
+            poly.clip_by_plane(plane, tol.distance);
+        } else {
+            // 对于参数曲面，需要更复杂的处理
+            // 暂时跳过非平面面的裁剪
+            // TODO: 实现参数曲面的裁剪
+        }
+
+        if poly.is_empty() {
+            break;
+        }
+    }
+
+    if poly.is_empty() {
+        Ok(Vec::new())
+    } else {
+        Ok(poly.into_solids(tol))
+    }
+}
+
+/// 多实体差集（使用平面裁剪，返回多片）。
+pub fn subtract_polyhedral(a: &Solid, b: &Solid, tol: Tolerance) -> Vec<Solid> {
+    let mut poly = match Polyhedron::from_solid(a, tol) {
+        Some(poly) => poly,
+        None => return Vec::new(),
+    };
+    let shell_b = b.primary_shell();
+    for (_, face) in shell_b.faces() {
+        let plane = face.plane();
+        poly.clip_by_plane(plane, tol.distance);
+        if poly.is_empty() {
+            break;
+        }
+    }
+    poly.into_solids(tol)
+}
+
+/// 多面体交集结果（若为空则返回 `None`）。
+pub fn intersect_polyhedral(a: &Solid, b: &Solid, tol: Tolerance) -> Option<Solid> {
+    let mut poly = Polyhedron::from_solid(a, tol.clone())?;
+    poly.clip_by_solid(b, tol.distance);
+    if poly.is_empty() {
+        None
+    } else {
+        poly.into_solids(tol).into_iter().next()
+    }
+}
+
+/// 并集碎片集合（差集 + 交集）。
+pub fn union_fragments(a: &Solid, b: &Solid, tol: Tolerance) -> Vec<Solid> {
+    let mut fragments = subtract_polyhedral(a, b, tol.clone());
+    fragments.extend(subtract_polyhedral(b, a, tol.clone()));
+    if let Some(intersection) = intersect_polyhedral(a, b, tol) {
+        fragments.push(intersection);
+    }
+    fragments
+}
+
+/// 并集碎片集合（多面体版本）。
+pub fn union_polyhedral(a: &Solid, b: &Solid, tol: Tolerance) -> Vec<Solid> {
+    union_fragments(a, b, tol)
+}

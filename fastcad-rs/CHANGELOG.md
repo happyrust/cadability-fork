@@ -1,0 +1,61 @@
+# Changelog
+
+All notable changes to the FastCAD Rust project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- Shell::as_axis_aligned_box() - 检测轴对齐盒体的方法
+- Shell::face_loops_indices() - 面拓扑分析，返回面的轮廓与孔洞
+- face_normal() - 辅助函数用于计算面的法向量
+- intersect_solids() - 通用实体交集运算
+- FaceLoopResult 类型导出到公共 API
+- boolean::intersect_plane_cylinder 单元测试，覆盖平行与垂直平面的交线场景，确保圆柱裁剪结果一致性
+- BsplineCurve::split() - 支持按参数拆分 B-Spline/NURBS 曲线，并保持控制点与权重连续
+- BsplineCurve::reversed() - 支持生成参数方向相反的曲线副本，保持 knot 区间与权重一致
+- BsplineCurve::trim() - 支持按参数区间裁剪曲线，复用结插入与拆分逻辑保持精确参数域
+- BsplineCurve::transform() - 支持对曲线控制点施加旋转与平移，兼容 NURBS 权重
+- BsplineCurve::interpolate_points() 现支持闭合曲线插值
+- BsplineCurve::point_and_derivative() - 同步返回曲线点与一阶导数向量
+- BsplineCurve::interpolate_with_tangents() - 基于点与切向量的三次 Hermite 插值
+- BsplineCurve::derivative() - 支持计算至二阶导数，兼容 NURBS 曲线
+- BsplineCurve::planar_offset() - 在指定平面内生成偏移曲线
+- CylindricalSurface::offset() - 基于半径调整的圆柱偏移曲面
+- ConicalSurface::offset() - 依据法向偏移的圆锥曲面
+- nurbs_editing.rs 中新增拆分、裁剪、变换、闭合插值与导数场景测试，覆盖无权重与有权重曲线
+
+### Changed
+- 重构 intersect_axis_aligned_box_bounds() 为共享工具函数
+- 改进代码格式和结构
+- 扩展布尔运算测试覆盖率
+
+### Fixed
+- 优化差集结果的体素合并策略
+- 修复轴对齐盒体点内测试，保证 `Solid::contains_point` 在简单体上返回正确结果
+
+### Documentation
+- 新增根目录 `ARCHITECTURE.md`，总结 .NET 与 Rust 双栈架构，并在 `docs/` 中补充布尔算法 MVP、移植对照表与流程图文档，便于后续重构追踪
+
+## [0.1.0] - 2025-02-14
+
+### Added
+- 建立 `fastcad-core` 工作空间，迁入 CAD 算法与 B-Rep 结构
+- 实现基础数学类型：Point3, Vector3, Point2, Vector2, Matrix3, Quaternion
+- 实现 B-Rep 拓扑结构：Shell, Solid, Vertex, HalfEdge, Edge, Face
+- 实现 PlaneSurface（平面曲面）及完整的坐标变换
+- 实现 Polyline2/Polyline3（2D/3D 折线）及最近点查询
+- 实现轴对齐盒体布尔运算：交集、并集、差集
+- 实现半边拆分操作（split_half_edge）
+- 添加容差管理系统（Tolerance）
+- 添加错误处理体系（KernelError, HalfEdgeSplitError）
+- 生成 `tests/fixtures/brep_solids.json` 基线测试文件
+- 添加与 CADability MSTest 的跨语言对比测试
+- 完整的单元测试覆盖（cargo test 全部通过）
+
+### Documentation
+- 添加中文 docstring 注释
+- 添加 CHANGELOG.md
+- 添加 README（待完善）

@@ -1,0 +1,25 @@
+[package]
+name = "fastcad-viewer"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bevy = { version = "0.17", default-features = false, features = [
+    "animation",
+    "bevy_asset",
+    "bevy_audio",
+    "bevy_core_pipeline",
+    "bevy_gltf",
+    "bevy_pbr",
+    "bevy_render",
+    "bevy_scene",
+    "bevy_sprite",
+    "bevy_text",
+    "bevy_ui",
+    "bevy_window",
+    "bevy_winit",
+    "png",
+] }
+bevy_asset = { version = "0.17", default-features = false }
+bevy_mesh = { version = "0.17", default-features = false }
+fastcad-core = { path = "../core" }
