@@ -6,7 +6,7 @@ use fastcad_core::{
         intersect_planar_faces, BooleanOperation,
     },
     brep::{FaceHandle, Shell, Solid},
-    geometry::{conical::ConicalSurface, cylindrical::CylindricalSurface},
+    geometry::conical::ConicalSurface,
     math::{Point3, Vector3},
     tolerance::Tolerance,
     PlaneSurface,
@@ -46,36 +46,25 @@ fn find_face_with_normal(shell: &Shell, normal: Vector3) -> Option<FaceHandle> {
 }
 
 #[test]
+#[ignore = "待实现：构造包含圆柱面的壳体用于交线验证"]
 fn test_plane_cylinder_intersection_parallel() {
-    // 测试平面与圆柱的交线（平面平行于轴线）
-    let tol = Tolerance::default();
-
-    // 创建圆柱：轴线沿Z方向，半径1.0
-    let base_plane = PlaneSurface::from_normal(Point3::ZERO, Vector3::Z).unwrap();
-    let cylinder = CylindricalSurface::new(base_plane, 1.0, Vector3::Z).unwrap();
-
-    // 创建平面：垂直于Y轴，通过(0, 0.5, 0)
-    let plane = PlaneSurface::from_normal(Point3::new(0.0, 0.5, 0.0), Vector3::Y).unwrap();
-
-    // 创建简单的壳体用于测试
-    // 这里我们需要创建包含圆柱面的壳体
-    // 暂时跳过，因为需要完整的B-Rep构建
-    // TODO: 实现完整的测试用例
+    todo!("实现平面与圆柱交线的端到端测试");
 }
 
 #[test]
 fn test_plane_cone_intersection() {
     // 测试平面与圆锥的交线
-    let tol = Tolerance::default();
+    let _tol = Tolerance::default();
 
     // 创建圆锥：顶点在原点，轴线沿Z方向，半角45度
     let apex = Point3::ZERO;
     let axis = Vector3::Z;
     let base_plane = PlaneSurface::from_normal(Point3::ZERO, Vector3::Z).unwrap();
-    let cone = ConicalSurface::new(apex, axis, base_plane, std::f64::consts::PI / 4.0).unwrap();
+    let _cone =
+        ConicalSurface::new(apex, axis, base_plane, std::f64::consts::PI / 4.0).unwrap();
 
     // 创建平面：垂直于Z轴，通过(0, 0, 1)
-    let plane = PlaneSurface::from_normal(Point3::new(0.0, 0.0, 1.0), Vector3::Z).unwrap();
+    let _plane = PlaneSurface::from_normal(Point3::new(0.0, 0.0, 1.0), Vector3::Z).unwrap();
 
     // TODO: 实现完整的测试用例
 }

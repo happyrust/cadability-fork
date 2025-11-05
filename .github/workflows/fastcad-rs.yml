@@ -1,0 +1,42 @@
+name: FastCAD Rust CI
+
+on:
+  push:
+    paths:
+      - "fastcad-rs/**"
+      - ".github/workflows/fastcad-rs.yml"
+  pull_request:
+    paths:
+      - "fastcad-rs/**"
+      - ".github/workflows/fastcad-rs.yml"
+
+jobs:
+  test:
+    name: cargo fmt & test (nightly)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: fastcad-rs
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install nightly toolchain
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Cache cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            fastcad-rs/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('fastcad-rs/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run tests
+        run: cargo test --all --all-targets

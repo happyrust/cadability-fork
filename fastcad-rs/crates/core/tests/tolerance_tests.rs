@@ -1,9 +1,6 @@
 //! 容差判定测试。
 
-use fastcad_core::{
-    math::{Point2, Point3, Vector2, Vector3},
-    tolerance::Tolerance,
-};
+use fastcad_core::{math::{Point3, Vector3}, tolerance::Tolerance};
 
 #[test]
 fn test_tolerance_default() {

@@ -20,8 +20,6 @@ struct Node<T: OctTreeInsertable> {
     children: Option<[Box<Node<T>>; 8]>,
     /// 当前节点包含的对象列表（叶子节点）。
     objects: Option<HashSet<usize>>,
-    /// 父节点引用（使用弱引用避免循环）。
-    parent: Option<*const Node<T>>,
     /// 节点深度。
     depth: usize,
     /// 节点中心。
@@ -42,7 +40,6 @@ impl<T: OctTreeInsertable> Node<T> {
         Self {
             children: None,
             objects: Some(HashSet::new()),
-            parent: None,
             depth: 0,
             center,
             size,
@@ -52,14 +49,13 @@ impl<T: OctTreeInsertable> Node<T> {
     }
 
     /// 创建子节点。
-    fn new_child(parent: *const Node<T>, center: Point3, size: f64, depth: usize) -> Self {
+    fn new_child(center: Point3, size: f64, depth: usize) -> Self {
         let min = Point3::new(center.x - size, center.y - size, center.z - size);
         let max = Point3::new(center.x + size, center.y + size, center.z + size);
         let cube = BoundingBox::from_points([min, max]).unwrap();
         Self {
             children: None,
             objects: Some(HashSet::new()),
-            parent: Some(parent),
             depth,
             center,
             size,
@@ -73,21 +69,6 @@ impl<T: OctTreeInsertable> Node<T> {
         self.children.is_none()
     }
 
-    /// 获取子节点索引（0-7）。
-    fn get_child_index(&self, point: Point3) -> usize {
-        let mut index = 0;
-        if point.x >= self.center.x {
-            index |= 1;
-        }
-        if point.y >= self.center.y {
-            index |= 2;
-        }
-        if point.z >= self.center.z {
-            index |= 4;
-        }
-        index
-    }
-
     /// 创建8个子节点。
     fn split(&mut self) {
         if self.children.is_some() {
@@ -99,7 +80,6 @@ impl<T: OctTreeInsertable> Node<T> {
 
         // 创建8个子节点
         let ppp = Box::new(Node::new_child(
-            self as *const Node<T>,
             Point3::new(
                 self.center.x + half_size,
                 self.center.y + half_size,
@@ -109,7 +89,6 @@ impl<T: OctTreeInsertable> Node<T> {
             new_depth,
         ));
         let mpp = Box::new(Node::new_child(
-            self as *const Node<T>,
             Point3::new(
                 self.center.x - half_size,
                 self.center.y + half_size,
@@ -119,7 +98,6 @@ impl<T: OctTreeInsertable> Node<T> {
             new_depth,
         ));
         let pmp = Box::new(Node::new_child(
-            self as *const Node<T>,
             Point3::new(
                 self.center.x + half_size,
                 self.center.y - half_size,
@@ -129,7 +107,6 @@ impl<T: OctTreeInsertable> Node<T> {
             new_depth,
         ));
         let mmp = Box::new(Node::new_child(
-            self as *const Node<T>,
             Point3::new(
                 self.center.x - half_size,
                 self.center.y - half_size,
@@ -139,7 +116,6 @@ impl<T: OctTreeInsertable> Node<T> {
             new_depth,
         ));
         let ppm = Box::new(Node::new_child(
-            self as *const Node<T>,
             Point3::new(
                 self.center.x + half_size,
                 self.center.y + half_size,
@@ -149,7 +125,6 @@ impl<T: OctTreeInsertable> Node<T> {
             new_depth,
         ));
         let mpm = Box::new(Node::new_child(
-            self as *const Node<T>,
             Point3::new(
                 self.center.x - half_size,
                 self.center.y + half_size,
@@ -159,7 +134,6 @@ impl<T: OctTreeInsertable> Node<T> {
             new_depth,
         ));
         let pmm = Box::new(Node::new_child(
-            self as *const Node<T>,
             Point3::new(
                 self.center.x + half_size,
                 self.center.y - half_size,
@@ -169,7 +143,6 @@ impl<T: OctTreeInsertable> Node<T> {
             new_depth,
         ));
         let mmm = Box::new(Node::new_child(
-            self as *const Node<T>,
             Point3::new(
                 self.center.x - half_size,
                 self.center.y - half_size,

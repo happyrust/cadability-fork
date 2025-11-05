@@ -595,25 +595,13 @@ pub fn intersect_planar_faces(
     // 处理平面与参数曲面的情况
     if let Some(plane) = surface_a.plane() {
         return intersect_plane_with_parametric_surface(
-            plane,
-            shell_a,
-            face_a,
-            surface_b.as_parametric(),
-            shell_b,
-            face_b,
-            tol,
+            plane, shell_a, face_a, shell_b, face_b, tol,
         );
     }
 
     if let Some(plane) = surface_b.plane() {
         return intersect_plane_with_parametric_surface(
-            plane,
-            shell_b,
-            face_b,
-            surface_a.as_parametric(),
-            shell_a,
-            face_a,
-            tol,
+            plane, shell_b, face_b, shell_a, face_a, tol,
         );
     }
 
@@ -669,7 +657,6 @@ fn intersect_plane_with_parametric_surface(
     plane: PlaneSurface,
     plane_shell: &Shell,
     plane_face: crate::brep::FaceHandle,
-    surface: &dyn ParametricSurface,
     surface_shell: &Shell,
     surface_face: crate::brep::FaceHandle,
     tol: Tolerance,
@@ -718,8 +705,6 @@ fn intersect_plane_cylinder(
 
         if (distance_to_center.abs() - cylinder.radius()).abs() < tol.distance {
             // 相切：一条直线
-            let tangent_dir = plane_normal.cross(cylinder_axis);
-            let tangent_dir = normalize_or_zero(tangent_dir);
             let radius_vec = cylinder.base_plane().u_axis() * cylinder.radius();
             let point_on_cylinder = center_line_origin + radius_vec;
 
@@ -776,40 +761,37 @@ fn intersect_plane_cylinder(
         let sin_angle = (1.0 - cos_angle * cos_angle).sqrt();
 
         if sin_angle < tol.distance {
-            // 平面垂直于轴线：结果是圆
-            let radius = cylinder.radius();
-            let circle_center = center_on_plane;
+        // 平面垂直于轴线：结果是圆
+        let radius = cylinder.radius();
+        let circle_center = center_on_plane;
 
-            // 在平面内生成圆的采样点
-            let num_samples = 32;
-            let mut segments = Vec::new();
-            let poly = face_polygon(plane_shell, plane_face, tol.distance)?;
+        // 在平面内生成圆的采样点
+        let num_samples = 32;
+        let mut segments = Vec::new();
+        let poly_world = face_polygon(plane_shell, plane_face, tol.distance)?;
+        let poly_local: Vec<_> = poly_world.iter().map(|p| plane.to_local(*p)).collect();
 
-            for i in 0..num_samples {
-                let u1 = 2.0 * std::f64::consts::PI * (i as f64) / (num_samples as f64);
-                let u2 = 2.0 * std::f64::consts::PI * ((i + 1) as f64) / (num_samples as f64);
+        for i in 0..num_samples {
+            let u1 = 2.0 * std::f64::consts::PI * (i as f64) / (num_samples as f64);
+            let u2 = 2.0 * std::f64::consts::PI * ((i + 1) as f64) / (num_samples as f64);
 
-                let p1 = circle_center
-                    + plane.u_axis() * (radius * u1.cos())
-                    + plane.v_axis() * (radius * u1.sin());
-                let p2 = circle_center
-                    + plane.u_axis() * (radius * u2.cos())
-                    + plane.v_axis() * (radius * u2.sin());
+            let p1 = circle_center
+                + plane.u_axis() * (radius * u1.cos())
+                + plane.v_axis() * (radius * u1.sin());
+            let p2 = circle_center
+                + plane.u_axis() * (radius * u2.cos())
+                + plane.v_axis() * (radius * u2.sin());
 
-                if point_in_polygon_2d(
-                    &plane.to_local(p1),
-                    &poly.iter().map(|p| plane.to_local(*p)).collect::<Vec<_>>(),
-                    tol.distance,
-                ) {
-                    segments.push((p1, p2));
-                }
+            if point_in_polygon_2d(&plane.to_local(p1), &poly_local, tol.distance) {
+                segments.push((p1, p2));
             }
+        }
 
-            return if segments.is_empty() {
-                None
-            } else {
-                Some(segments)
-            };
+        return if segments.is_empty() {
+            None
+        } else {
+            Some(segments)
+        };
         }
 
         // 椭圆情况：椭圆长轴半径 = 圆柱半径 / sin(夹角)
@@ -826,7 +808,8 @@ fn intersect_plane_cylinder(
         // 采样椭圆上的点，生成线段
         let num_samples = 32;
         let mut segments = Vec::new();
-        let poly = face_polygon(plane_shell, plane_face, tol.distance)?;
+        let poly_world = face_polygon(plane_shell, plane_face, tol.distance)?;
+        let poly_local: Vec<_> = poly_world.iter().map(|p| plane.to_local(*p)).collect();
 
         for i in 0..num_samples {
             let u1 = 2.0 * std::f64::consts::PI * (i as f64) / (num_samples as f64);
@@ -840,11 +823,7 @@ fn intersect_plane_cylinder(
                 + minor_axis_dir * (minor_radius * u2.sin());
 
             // 检查点是否在平面多边形内
-            if point_in_polygon_2d(
-                &plane.to_local(p1),
-                &poly.iter().map(|p| plane.to_local(*p)).collect::<Vec<_>>(),
-                tol.distance,
-            ) {
+            if point_in_polygon_2d(&plane.to_local(p1), &poly_local, tol.distance) {
                 segments.push((p1, p2));
             }
         }
@@ -881,12 +860,7 @@ fn intersect_plane_cone(
     // 平面不通过顶点：计算交线（通常是椭圆、抛物线或双曲线）
     // 计算平面法向与圆锥轴线的夹角
     let cos_angle = plane_normal.dot(cone_axis).abs();
-    let sin_angle = (1.0 - cos_angle * cos_angle).sqrt();
     let semi_angle = cone.semi_angle();
-
-    // 判断圆锥类型
-    let cone_angle_cos = semi_angle.cos();
-    let cone_angle_sin = semi_angle.sin();
 
     // 计算平面与圆锥轴线的夹角
     let plane_angle = cos_angle.acos();
@@ -897,34 +871,13 @@ fn intersect_plane_cone(
 
     if plane_angle < semi_angle - tol.distance {
         // 椭圆情况：这是最常见的情况
-        return intersect_plane_cone_ellipse(
-            plane,
-            cone,
-            apex_distance,
-            plane_shell,
-            plane_face,
-            tol,
-        );
+        return intersect_plane_cone_ellipse(plane, cone, plane_shell, plane_face, tol);
     } else if (plane_angle - semi_angle).abs() < tol.distance {
         // 抛物线情况：简化处理，采样生成点
-        return intersect_plane_cone_parabola(
-            plane,
-            cone,
-            apex_distance,
-            plane_shell,
-            plane_face,
-            tol,
-        );
+        return intersect_plane_cone_parabola(plane, cone, plane_shell, plane_face, tol);
     } else {
         // 双曲线情况：简化处理，采样生成点
-        return intersect_plane_cone_hyperbola(
-            plane,
-            cone,
-            apex_distance,
-            plane_shell,
-            plane_face,
-            tol,
-        );
+        return intersect_plane_cone_hyperbola(plane, cone, plane_shell, plane_face, tol);
     }
 }
 
@@ -965,26 +918,19 @@ fn intersect_plane_through_apex(
 
     let mut segments = Vec::new();
     let poly = face_polygon(plane_shell, plane_face, tol.distance)?;
+    let poly_local: Vec<_> = poly.iter().map(|p| plane.to_local(*p)).collect();
 
     // 第一条线
     let p1_start = apex;
     let p1_end = apex + dir1 * v_max;
-    if point_in_polygon_2d(
-        &plane.to_local(p1_end),
-        &poly.iter().map(|p| plane.to_local(*p)).collect::<Vec<_>>(),
-        tol.distance,
-    ) {
+    if point_in_polygon_2d(&plane.to_local(p1_end), &poly_local, tol.distance) {
         segments.push((p1_start, p1_end));
     }
 
     // 第二条线
     let p2_start = apex;
     let p2_end = apex + dir2 * v_max;
-    if point_in_polygon_2d(
-        &plane.to_local(p2_end),
-        &poly.iter().map(|p| plane.to_local(*p)).collect::<Vec<_>>(),
-        tol.distance,
-    ) {
+    if point_in_polygon_2d(&plane.to_local(p2_end), &poly_local, tol.distance) {
         segments.push((p2_start, p2_end));
     }
 
@@ -999,7 +945,6 @@ fn intersect_plane_through_apex(
 fn intersect_plane_cone_ellipse(
     plane: PlaneSurface,
     cone: &crate::geometry::conical::ConicalSurface,
-    apex_distance: f64,
     plane_shell: &Shell,
     plane_face: crate::brep::FaceHandle,
     tol: Tolerance,
@@ -1008,18 +953,6 @@ fn intersect_plane_cone_ellipse(
     let cone_axis = cone.axis_direction();
     let apex = cone.apex();
     let semi_angle = cone.semi_angle();
-
-    // 计算平面与圆锥轴线的交点
-    let axis_proj = plane.project(apex);
-    let center_on_plane = apex - plane_normal * axis_proj.distance;
-
-    // 计算椭圆的参数
-    // 椭圆中心到顶点的距离
-    let d = apex_distance;
-
-    // 计算平面与圆锥轴线的夹角
-    let cos_plane_angle = plane_normal.dot(cone_axis).abs();
-    let sin_plane_angle = (1.0 - cos_plane_angle * cos_plane_angle).sqrt();
 
     // 椭圆的长轴和短轴半径（简化计算）
     // 这需要求解圆锥方程与平面方程的交线
@@ -1063,18 +996,15 @@ fn intersect_plane_cone_ellipse(
 
     // 对交点排序，生成线段
     let poly = face_polygon(plane_shell, plane_face, tol.distance)?;
+    let poly_local: Vec<_> = poly.iter().map(|p| plane.to_local(*p)).collect();
     let mut segments = Vec::new();
 
     for i in 0..intersection_points.len() {
         let j = (i + 1) % intersection_points.len();
         let (p1, uv1) = &intersection_points[i];
-        let (p2, uv2) = &intersection_points[j];
+        let (p2, _uv2) = &intersection_points[j];
 
-        if point_in_polygon_2d(
-            uv1,
-            &poly.iter().map(|p| plane.to_local(*p)).collect::<Vec<_>>(),
-            tol.distance,
-        ) {
+        if point_in_polygon_2d(uv1, &poly_local, tol.distance) {
             segments.push((*p1, *p2));
         }
     }
@@ -1090,34 +1020,50 @@ fn intersect_plane_cone_ellipse(
 fn intersect_plane_cone_parabola(
     plane: PlaneSurface,
     cone: &crate::geometry::conical::ConicalSurface,
-    _apex_distance: f64,
     plane_shell: &Shell,
     plane_face: crate::brep::FaceHandle,
     tol: Tolerance,
 ) -> Option<Vec<(Point3, Point3)>> {
     // 抛物线情况：简化实现，采样生成点
     // 这需要更精确的数学计算，暂时使用采样方法
-    intersect_plane_cone_ellipse(plane, cone, _apex_distance, plane_shell, plane_face, tol)
+    intersect_plane_cone_ellipse(plane, cone, plane_shell, plane_face, tol)
 }
 
 /// 平面与圆锥的交线（双曲线情况）。
 fn intersect_plane_cone_hyperbola(
     plane: PlaneSurface,
     cone: &crate::geometry::conical::ConicalSurface,
-    _apex_distance: f64,
     plane_shell: &Shell,
     plane_face: crate::brep::FaceHandle,
     tol: Tolerance,
 ) -> Option<Vec<(Point3, Point3)>> {
     // 双曲线情况：简化实现，采样生成点
     // 这需要更精确的数学计算，暂时使用采样方法
-    intersect_plane_cone_ellipse(plane, cone, _apex_distance, plane_shell, plane_face, tol)
+    intersect_plane_cone_ellipse(plane, cone, plane_shell, plane_face, tol)
 }
 
 /// 检查点是否在多边形内（2D）。
 fn point_in_polygon_2d(point: &Point2, polygon: &[Point2], tol: f64) -> bool {
     if polygon.len() < 3 {
         return false;
+    }
+    // 若点与多边形顶点或边界距离在容差内，视作内部
+    for i in 0..polygon.len() {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % polygon.len()];
+        if (a - *point).length() <= tol {
+            return true;
+        }
+        let edge = b - a;
+        let edge_len_sq = edge.length_squared();
+        if edge_len_sq > tol * tol {
+            let proj = (*point - a).dot(edge) / edge_len_sq;
+            let clamped = proj.clamp(0.0, 1.0);
+            let closest = a + edge * clamped;
+            if (closest - *point).length() <= tol {
+                return true;
+            }
+        }
     }
 
     let mut inside = false;
