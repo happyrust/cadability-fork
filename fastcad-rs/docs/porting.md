@@ -87,6 +87,7 @@
    - 在 `fastcad-rs/crates/viewer` 中加载 `brep_rotated_boolean.json`、`brep_hole_boolean.json` 基线，允许按名称着色与显隐切换。
    - 增加法向向量与 UV 网格渲染选项，辅助比对参数曲面。
 4. **FFI 集成触发点**：随着 Rust 布尔与偏移能力完善，将 `FastCAD.RustBridge` 接入 CADability `Solid` 操作链，首批覆盖并/交/差与点内测试。
+5. **B-Spline 曲面布尔支撑**：设计 B-Spline 面的裁剪管线（采样或精确求交），为 Stage 3/5 的高阶实体运算做准备。
 
 ### 调试与导出提示
 - 运行 `cargo run -p fastcad-core --example export_box_obj -- output.obj` 可快速生成测试盒体的 OBJ 文件，默认输出到当前目录。

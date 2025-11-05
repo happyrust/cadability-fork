@@ -1983,9 +1983,12 @@ impl Polyhedron {
         samples: usize,
         tol: f64,
     ) -> bool {
-        if samples < 4 || cylinder.radius() <= tol {
+        if cylinder.radius() <= tol {
             return false;
         }
+
+        let adaptive_samples = compute_angular_samples(cylinder.radius(), tol);
+        let samples = samples.max(adaptive_samples).clamp(12, 180);
 
         let axis = cylinder.axis_direction();
         let base_plane = cylinder.base_plane();
@@ -2024,6 +2027,14 @@ impl Polyhedron {
         if samples < 4 {
             return false;
         }
+
+        let radius_hint = cone
+            .base_plane()
+            .u_axis()
+            .length()
+            .max(cone.base_plane().v_axis().length());
+        let adaptive_samples = compute_angular_samples(radius_hint, tol);
+        let samples = samples.max(adaptive_samples).clamp(16, 180);
 
         let axis = cone.axis_direction();
         let base_plane = cone.base_plane();
@@ -2110,6 +2121,15 @@ impl Polyhedron {
             Err(_) => Vec::new(),
         }
     }
+}
+
+fn compute_angular_samples(radius: f64, tol: f64) -> usize {
+    if radius <= tol {
+        return 12;
+    }
+    let scaled_tol = tol.max(1e-6);
+    let estimate = ((TAU * radius) / (scaled_tol * 4.0)).ceil() as usize;
+    estimate.max(12)
 }
 
 /// 移除多边形顶点中的重复点。
