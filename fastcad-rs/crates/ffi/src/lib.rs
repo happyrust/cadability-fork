@@ -16,8 +16,10 @@ use fastcad_core::{
     brep::Solid,
     error::KernelError,
     math::Point3,
+    solid_to_obj, solid_to_trimesh,
     tolerance::Tolerance,
 };
+use serde::Serialize;
 
 /// Solid 句柄类型。
 pub type FcSolidHandle = u64;
@@ -108,10 +110,27 @@ impl From<FcTolerance> for Tolerance {
     }
 }
 
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct FcBuffer {
+    pub data: *const u8,
+    pub len: usize,
+    pub capacity: usize,
+}
+
+impl FcBuffer {
+    const EMPTY: Self = Self {
+        data: ptr::null(),
+        len: 0,
+        capacity: 0,
+    };
+}
+
 enum FfiError {
     InvalidInput(&'static str),
     NotFound(FcSolidHandle),
     Kernel(KernelError),
+    Serialization(String),
 }
 
 impl From<KernelError> for FfiError {
@@ -220,6 +239,9 @@ where
                         Some(err.to_string()),
                     );
                 }
+                FfiError::Serialization(msg) => {
+                    update_status(status, FcStatusCode::FC_STATUS_KERNEL_ERROR, Some(msg));
+                }
             }
             None
         }
@@ -262,6 +284,15 @@ pub extern "C" fn fcdr_solid_free(handle: FcSolidHandle) {
         return;
     }
     remove_solid(handle);
+}
+
+/// 释放缓冲区。
+#[no_mangle]
+pub unsafe extern "C" fn fcdr_buffer_free(buffer: FcBuffer) {
+    if buffer.data.is_null() || buffer.capacity == 0 {
+        return;
+    }
+    let _ = Vec::from_raw_parts(buffer.data as *mut u8, buffer.len, buffer.capacity);
 }
 
 /// 创建轴对齐盒体。
@@ -314,6 +345,62 @@ pub unsafe extern "C" fn fcdr_solid_contains_point(
         Ok(solid.contains_point(point.into(), tol.into()))
     })
     .unwrap_or(false)
+}
+
+fn vec_to_buffer(bytes: Vec<u8>) -> FcBuffer {
+    if bytes.is_empty() {
+        return FcBuffer::EMPTY;
+    }
+    let buffer = FcBuffer {
+        data: bytes.as_ptr(),
+        len: bytes.len(),
+        capacity: bytes.capacity(),
+    };
+    std::mem::forget(bytes);
+    buffer
+}
+
+/// 导出实体为 OBJ 文本。
+#[no_mangle]
+pub unsafe extern "C" fn fcdr_solid_to_obj(
+    handle: FcSolidHandle,
+    tol: FcTolerance,
+    status: *mut FcStatus,
+) -> FcBuffer {
+    run_with_status(status, || {
+        let solid = ensure_solid(handle)?;
+        let obj = solid_to_obj(&solid, tol.into());
+        Ok(vec_to_buffer(obj.into_bytes()))
+    })
+    .unwrap_or(FcBuffer::EMPTY)
+}
+
+#[derive(Serialize)]
+struct TrimeshView<'a> {
+    positions: &'a [Point3],
+    normals: &'a [fastcad_core::math::Vector3],
+    indices: &'a [[usize; 3]],
+}
+
+/// 导出实体的三角网格 JSON。
+#[no_mangle]
+pub unsafe extern "C" fn fcdr_solid_to_trimesh_json(
+    handle: FcSolidHandle,
+    tol: FcTolerance,
+    status: *mut FcStatus,
+) -> FcBuffer {
+    run_with_status(status, || {
+        let solid = ensure_solid(handle)?;
+        let mesh = solid_to_trimesh(&solid, tol.into());
+        let json = serde_json::to_vec(&TrimeshView {
+            positions: &mesh.positions,
+            normals: &mesh.normals,
+            indices: &mesh.indices,
+        })
+        .map_err(|err| FfiError::Serialization(err.to_string()))?;
+        Ok(vec_to_buffer(json))
+    })
+    .unwrap_or(FcBuffer::EMPTY)
 }
 
 #[cfg(test)]
@@ -416,6 +503,65 @@ mod tests {
             fcdr_solid_free(a);
             fcdr_solid_free(b);
             fcdr_solid_free(result);
+        }
+    }
+
+    #[test]
+    fn solid_to_obj_exports_text() {
+        unsafe {
+            let mut status = FcStatus::default();
+            let handle = fcdr_make_aabb(
+                FcPoint3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                FcPoint3 {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+                &mut status,
+            );
+            assert_ne!(handle, 0);
+
+            let buffer = fcdr_solid_to_obj(handle, FcTolerance::default(), &mut status);
+            assert_eq!(status.code, FcStatusCode::FC_STATUS_OK);
+            assert!(buffer.len > 0);
+            let slice = std::slice::from_raw_parts(buffer.data, buffer.len);
+            let obj = std::str::from_utf8(slice).expect("valid obj");
+            assert!(obj.contains("vertices"));
+            fcdr_buffer_free(buffer);
+            fcdr_solid_free(handle);
+        }
+    }
+
+    #[test]
+    fn solid_to_trimesh_json_exports_mesh() {
+        unsafe {
+            let mut status = FcStatus::default();
+            let handle = fcdr_make_aabb(
+                FcPoint3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                FcPoint3 {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+                &mut status,
+            );
+            assert_ne!(handle, 0);
+
+            let buffer = fcdr_solid_to_trimesh_json(handle, FcTolerance::default(), &mut status);
+            assert_eq!(status.code, FcStatusCode::FC_STATUS_OK);
+            let slice = std::slice::from_raw_parts(buffer.data, buffer.len);
+            let mesh: serde_json::Value = serde_json::from_slice(slice).expect("valid json mesh");
+            assert!(mesh.get("positions").is_some());
+            fcdr_buffer_free(buffer);
+            fcdr_solid_free(handle);
         }
     }
 }

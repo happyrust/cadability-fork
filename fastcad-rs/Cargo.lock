@@ -2119,6 +2119,8 @@ name = "fastcad-ffi"
 version = "0.1.0"
 dependencies = [
  "fastcad-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
