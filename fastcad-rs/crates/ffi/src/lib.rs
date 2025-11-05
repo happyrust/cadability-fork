@@ -13,13 +13,14 @@ use std::{
 
 use fastcad_core::{
     boolean::{boolean_operation, BooleanOperation},
-    brep::Solid,
+    brep::{Shell, Solid},
     error::KernelError,
-    math::Point3,
+    geometry::plane::PlaneSurface,
+    math::{Point3, Vector3},
     solid_to_obj, solid_to_trimesh,
     tolerance::Tolerance,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Solid 句柄类型。
 pub type FcSolidHandle = u64;
@@ -32,6 +33,7 @@ pub const FCDR_BOOLEAN_DIFFERENCE: u32 = 2;
 const CAP_BOOLEAN: u64 = 1 << 0;
 const CAP_CONTAINS_POINT: u64 = 1 << 1;
 const CAP_MAKE_AABB: u64 = 1 << 2;
+const CAP_IMPORT_TRIMESH: u64 = 1 << 3;
 
 static VERSION_BYTES: &[u8] = b"fastcad-ffi 0.1.0\0";
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
@@ -265,7 +267,7 @@ pub extern "C" fn fcdr_version_string() -> *const c_char {
 /// 返回当前支持的能力掩码。
 #[no_mangle]
 pub extern "C" fn fcdr_capabilities() -> u64 {
-    CAP_BOOLEAN | CAP_CONTAINS_POINT | CAP_MAKE_AABB
+    CAP_BOOLEAN | CAP_CONTAINS_POINT | CAP_MAKE_AABB | CAP_IMPORT_TRIMESH
 }
 
 /// 释放由 FFI 返回的字符串。
@@ -382,6 +384,67 @@ struct TrimeshView<'a> {
     indices: &'a [[usize; 3]],
 }
 
+#[derive(Deserialize)]
+struct TrimeshInput {
+    positions: Vec<[f64; 3]>,
+    indices: Vec<[usize; 3]>,
+}
+
+fn solid_from_trimesh(input: TrimeshInput, tol: Tolerance) -> FfiResult<Solid> {
+    if input.positions.is_empty() {
+        return Err(FfiError::InvalidInput("mesh requires at least one vertex"));
+    }
+    if input.indices.is_empty() {
+        return Err(FfiError::InvalidInput(
+            "mesh requires at least one triangle",
+        ));
+    }
+
+    let mut shell = Shell::new();
+    let mut handles = Vec::with_capacity(input.positions.len());
+    let mut sum = Vector3::ZERO;
+    for pos in &input.positions {
+        handles.push(shell.add_vertex(Point3::new(pos[0], pos[1], pos[2])));
+        sum += Vector3::new(pos[0], pos[1], pos[2]);
+    }
+    let len = input.positions.len() as f64;
+    let centroid = Point3::new(sum.x / len, sum.y / len, sum.z / len);
+
+    for tri in input.indices {
+        let [i0, i1, i2] = tri;
+        if i0 >= handles.len() || i1 >= handles.len() || i2 >= handles.len() {
+            return Err(FfiError::InvalidInput("triangle index out of range"));
+        }
+        let mut vertices = [handles[i0], handles[i1], handles[i2]];
+        let mut p0 = shell.vertex_position(vertices[0]);
+        let mut p1 = shell.vertex_position(vertices[1]);
+        let mut p2 = shell.vertex_position(vertices[2]);
+        let mut u_axis = p1 - p0;
+        let mut v_axis = p2 - p0;
+        let mut normal = u_axis.cross(v_axis);
+        if normal.length_squared() <= tol.distance * tol.distance {
+            return Err(FfiError::InvalidInput("degenerate triangle"));
+        }
+        let to_centroid = centroid - p0;
+        if normal.dot(to_centroid) > 0.0 {
+            vertices.swap(1, 2);
+            p0 = shell.vertex_position(vertices[0]);
+            p1 = shell.vertex_position(vertices[1]);
+            p2 = shell.vertex_position(vertices[2]);
+            u_axis = p1 - p0;
+            v_axis = p2 - p0;
+            normal = u_axis.cross(v_axis);
+        }
+        let plane = PlaneSurface::new(p0, u_axis, v_axis).ok_or(FfiError::InvalidInput(
+            "cannot construct plane from triangle",
+        ))?;
+        shell.add_face_from_loop(&vertices, plane)?;
+    }
+
+    let solid = Solid::from_shell(shell)?;
+    Ok(solid)
+}
+
 /// 导出实体的三角网格 JSON。
 #[no_mangle]
 pub unsafe extern "C" fn fcdr_solid_to_trimesh_json(
@@ -401,6 +464,30 @@ pub unsafe extern "C" fn fcdr_solid_to_trimesh_json(
         Ok(vec_to_buffer(json))
     })
     .unwrap_or(FcBuffer::EMPTY)
+}
+
+/// 从三角网格 JSON 创建实体。
+#[no_mangle]
+pub unsafe extern "C" fn fcdr_solid_from_trimesh_json(
+    data: *const u8,
+    len: usize,
+    tol: FcTolerance,
+    status: *mut FcStatus,
+) -> FcSolidHandle {
+    run_with_status(status, || {
+        if len == 0 {
+            return Err(FfiError::InvalidInput("mesh buffer is empty"));
+        }
+        if data.is_null() {
+            return Err(FfiError::InvalidInput("mesh buffer pointer is null"));
+        }
+        let slice = std::slice::from_raw_parts(data, len);
+        let mesh: TrimeshInput = serde_json::from_slice(slice)
+            .map_err(|err| FfiError::Serialization(err.to_string()))?;
+        let solid = solid_from_trimesh(mesh, tol.into())?;
+        Ok(insert_solid(solid))
+    })
+    .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -561,6 +648,61 @@ mod tests {
             let mesh: serde_json::Value = serde_json::from_slice(slice).expect("valid json mesh");
             assert!(mesh.get("positions").is_some());
             fcdr_buffer_free(buffer);
+            fcdr_solid_free(handle);
+        }
+    }
+
+    #[test]
+    fn solid_from_trimesh_json_roundtrip() {
+        unsafe {
+            let mut status = FcStatus::default();
+            let handle = fcdr_make_aabb(
+                FcPoint3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                FcPoint3 {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+                &mut status,
+            );
+            assert_ne!(handle, 0);
+
+            let mesh_buffer =
+                fcdr_solid_to_trimesh_json(handle, FcTolerance::default(), &mut status);
+            assert_eq!(status.code, FcStatusCode::FC_STATUS_OK);
+            let original_slice = std::slice::from_raw_parts(mesh_buffer.data, mesh_buffer.len);
+            let original_mesh: serde_json::Value =
+                serde_json::from_slice(original_slice).expect("valid json");
+
+            let imported = fcdr_solid_from_trimesh_json(
+                mesh_buffer.data,
+                mesh_buffer.len,
+                FcTolerance::default(),
+                &mut status,
+            );
+            assert_ne!(imported, 0);
+            assert_eq!(status.code, FcStatusCode::FC_STATUS_OK);
+
+            let imported_buffer =
+                fcdr_solid_to_trimesh_json(imported, FcTolerance::default(), &mut status);
+            assert_eq!(status.code, FcStatusCode::FC_STATUS_OK);
+            let imported_slice =
+                std::slice::from_raw_parts(imported_buffer.data, imported_buffer.len);
+            let imported_mesh: serde_json::Value =
+                serde_json::from_slice(imported_slice).expect("valid json");
+
+            assert_eq!(
+                original_mesh.get("positions"),
+                imported_mesh.get("positions")
+            );
+
+            fcdr_buffer_free(imported_buffer);
+            fcdr_buffer_free(mesh_buffer);
+            fcdr_solid_free(imported);
             fcdr_solid_free(handle);
         }
     }
