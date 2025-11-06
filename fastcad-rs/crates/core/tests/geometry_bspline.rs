@@ -161,3 +161,66 @@ fn rational_cylinder_patch() {
     assert_abs_diff_eq!(normal.y, sqrt2_over_2, epsilon = 1e-9);
     assert_abs_diff_eq!(normal.z, 0.0, epsilon = 1e-9);
 }
+
+#[test]
+fn bspline_surface_offset_translates_plane() {
+    let knots = knot_vec(&[0.0, 1.0], &[2, 2]);
+    let surface = BsplineSurface::new(
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+        ],
+        2,
+        2,
+        None,
+        knots.clone(),
+        knots,
+        1,
+        1,
+        false,
+        false,
+    )
+    .expect("构造平面曲面");
+
+    let offset = surface.offset(0.5).expect("平移应成功");
+    let uv = Point2::new(0.3, 0.7);
+    let p_original = surface.evaluate(uv);
+    let p_offset = offset.evaluate(uv);
+    let diff = p_offset - p_original;
+    assert_abs_diff_eq!(diff.x, 0.0, epsilon = 1e-9);
+    assert_abs_diff_eq!(diff.y, 0.0, epsilon = 1e-9);
+    assert_abs_diff_eq!(diff.z, 0.5, epsilon = 1e-9);
+    assert_abs_diff_eq!(offset.control_net()[0].z, 0.5, epsilon = 1e-9);
+}
+
+#[test]
+fn bspline_surface_offset_preserves_weights() {
+    let knots = knot_vec(&[0.0, 1.0], &[2, 2]);
+    let weights = vec![1.0, 2.0, 3.0, 4.0];
+    let surface = BsplineSurface::new(
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(1.0, 0.0, 1.0),
+            Point3::new(1.0, 1.0, 1.0),
+        ],
+        2,
+        2,
+        Some(weights.clone()),
+        knots.clone(),
+        knots,
+        1,
+        1,
+        false,
+        false,
+    )
+    .expect("构造有理曲面");
+
+    let offset = surface.offset(0.25).expect("偏移应成功");
+    assert_eq!(
+        offset.weights().expect("偏移后应保留权重"),
+        surface.weights().expect("原始权重存在")
+    );
+}

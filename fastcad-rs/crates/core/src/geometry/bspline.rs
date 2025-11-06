@@ -1524,6 +1524,75 @@ impl BsplineSurface {
         &self.v_knots
     }
 
+    /// 基于局部法向偏移控制网，生成新的 B-Spline 曲面。
+    ///
+    /// 该实现与 C# `NurbsSurface.GetOffsetSurface` 对齐：对每个控制点估算其对应的参数位置，
+    /// 计算曲面法向并按指定距离平移控制点，保留权重与 knot 向量。
+    pub fn offset(&self, distance: f64) -> Result<Self, BsplineError> {
+        if self.control_net.is_empty() || self.u_count <= 1 || self.v_count <= 1 {
+            return Err(BsplineError::InvalidControlNet);
+        }
+
+        let u_knots = self.flattened_u_knots();
+        let v_knots = self.flattened_v_knots();
+
+        if u_knots.len() < 2 || v_knots.len() < 2 {
+            return Err(BsplineError::InvalidControlNet);
+        }
+
+        let param_from_index = |index: usize, count: usize, knots: &[f64]| -> f64 {
+            if knots.is_empty() {
+                return 0.0;
+            }
+            if count <= 1 || knots.len() == 1 {
+                return knots[0];
+            }
+            let span = (knots.len() - 1) as f64;
+            let step = span / (count.saturating_sub(1)) as f64;
+            let scaled = index as f64 * step;
+            let base = scaled.floor() as usize;
+            let base_idx = base.min(knots.len() - 1);
+            let frac = scaled - base as f64;
+            let current = knots[base_idx];
+            if base_idx + 1 < knots.len() {
+                let next = knots[base_idx + 1];
+                current + frac * (next - current)
+            } else {
+                current
+            }
+        };
+
+        let mut offset_net = self.control_net.clone();
+
+        for i in 0..self.u_count {
+            let u = param_from_index(i, self.u_count, &u_knots);
+            for j in 0..self.v_count {
+                let v = param_from_index(j, self.v_count, &v_knots);
+                let uv = Point2::new(u, v);
+                let derivs = self.derivatives(uv);
+                let normal = normalize_or_zero(derivs.du.cross(derivs.dv));
+                if normal.length_squared() <= EPS {
+                    continue;
+                }
+                let idx = i * self.v_count + j;
+                offset_net[idx] = offset_net[idx] + normal * distance;
+            }
+        }
+
+        Self::new(
+            offset_net,
+            self.u_count,
+            self.v_count,
+            self.weights.clone(),
+            self.u_knots.clone(),
+            self.v_knots.clone(),
+            self.u_degree,
+            self.v_degree,
+            self.periodic_u,
+            self.periodic_v,
+        )
+    }
+
     /// 对控制网施加线性变换与平移。
     pub fn transform(&mut self, rotation: Matrix3, translation: Vector3) {
         for point in &mut self.control_net {

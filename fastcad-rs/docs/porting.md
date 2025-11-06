@@ -32,6 +32,7 @@
 
 ## 测试与跨语言基线
 - Rust 端：`brep_boolean.rs`、`brep_transforms.rs`、`brep_rotated_boolean.rs`、`brep_hole_boolean.rs`、`boolean_face.rs`、`parametric_geometry.rs`、`general_boolean.rs`、`tolerance_tests.rs`、`point_in_solid.rs`、`export_obj.rs`；其中 `general_boolean.rs` 验证通用布尔运算API（并/交/差）的正确性，`tolerance_tests.rs` 验证容差判定方法的正确性，`point_in_solid.rs` 验证点内测试功能，`export_obj.rs` 校验 OBJ 导出结果，可通过 `cargo test --test export_obj` 单独运行。
+- FFI 端：`fastcad-ffi` 单元测试覆盖 OBJ 导入时的纹理坐标与法线索引解析，以及负/越界索引的输入校验，保证 C ABI 使用安全。
 - C# 端：`FastCadBRepTests` 中新增 `BrepTransforms_MatchFixture`、`BrepRotatedIntersection_MatchesFixture`、`BrepHoleDifference_MatchesFixture` 与 `ParametricGeometry_MatchesFixture`（待实现），覆盖平移、旋转、孔洞差集与参数化几何基线。
 - 共享基线：`tests/fixtures/brep_solids.json`、`brep_transforms.json`、`brep_rotated_boolean.json`、`brep_hole_boolean.json`、`parametric_geometry.json`、`axis_box.obj`（OBJ 样例）。
 
@@ -76,12 +77,12 @@
    - ✅ 已实现闭合插值（`BsplineCurve::interpolate_points(_, true, _)`），允许从封闭点集生成光滑闭合曲线。
    - ✅ 已实现点与切向量查询（`BsplineCurve::point_and_derivative`），便于与 C# `PointDirAtParam` 接口对齐。
    - ✅ 已实现 Hermite 插值（`BsplineCurve::interpolate_with_tangents`），支持在指定点集及切向量约束下生成三次曲线。
-   - ✅ 已实现曲线/曲面偏移基础能力：`BsplineCurve::planar_offset` 支持在给定平面内生成偏移曲线，`CylindricalSurface::offset` 与 `ConicalSurface::offset` 可按法向生成旋转曲面偏移。
-   - 待实现偏移、壳化、投影操作。
+   - ✅ 已实现曲线/曲面偏移基础能力：`BsplineCurve::planar_offset` 支持在给定平面内生成偏移曲线，`CylindricalSurface::offset` 与 `ConicalSurface::offset` 可按法向生成旋转曲面偏移，新增 `BsplineSurface::offset` 通过局部法向平移控制网来对齐 C# Nurbs 偏移实现。
+   - ⏳ 仍需补齐壳化、复杂曲面投影等后续操作。
 - 2. **可视化增强**：待在 Bevy Viewer 中加载样条面、显示法向/拓扑调试视图，支持交互式对比 C# 结果。
 
 #### 阶段 5 近期优先事项
-1. **曲面偏移与壳化补完**：在 `fastcad-core` 中补齐 `BsplineSurface::offset`、布尔差集后的壳体增厚算法，并同步 Rust/C# 基线。
+1. **曲面偏移与壳化补完**：`BsplineSurface::offset` ✅（Rust 端新增偏移 API 与单元测试），下一步聚焦布尔差集后的壳体增厚算法并同步 Rust/C# 基线。
 2. **布尔高阶基准**：扩展 `tests/fixtures`，覆盖圆柱/圆锥混合布尔与多孔模型，形成 Stage 3→5 的回归集。
 3. **Bevy 调试升级**：
    - 在 `fastcad-rs/crates/viewer` 中加载 `brep_rotated_boolean.json`、`brep_hole_boolean.json` 基线，允许按名称着色与显隐切换。
