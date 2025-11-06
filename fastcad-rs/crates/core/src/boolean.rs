@@ -678,6 +678,75 @@ pub fn intersect_faces_loops(
     }
 }
 
+/// 交线环（相对于 `face_a` 判定外轮廓/孔洞）。
+pub fn intersect_face_loops_classified(
+    shell_a: &Shell,
+    face_a: FaceHandle,
+    shell_b: &Shell,
+    face_b: FaceHandle,
+    tol: Tolerance,
+) -> Option<Vec<FaceIntersectionLoop>> {
+    let loops3d = intersect_faces_loops(shell_a, face_a, shell_b, face_b, tol)?;
+    if loops3d.is_empty() {
+        return None;
+    }
+    let surface = shell_a.face(face_a).surface();
+    let mut uv_pairs: Vec<(Vec<Point2>, Vec<Point3>)> = Vec::new();
+    let tol_value = tol.distance;
+    for loop3d in loops3d {
+        if loop3d.len() < 3 {
+            continue;
+        }
+        let mut uv_loop = Vec::with_capacity(loop3d.len());
+        let mut world_loop = Vec::new();
+        for point in loop3d {
+            if let Some(uv) = project_point_to_surface_uv(surface, point, tol_value) {
+                uv_loop.push(uv);
+                world_loop.push(point);
+            }
+        }
+        if uv_loop.len() < 3 {
+            continue;
+        }
+        if (world_loop.first().unwrap() - world_loop.last().unwrap()).length() <= tol_value {
+            world_loop.pop();
+            uv_loop.pop();
+        }
+        uv_pairs.push((uv_loop, world_loop));
+    }
+    if uv_pairs.is_empty() {
+        return None;
+    }
+
+    let uv_only: Vec<Vec<Point2>> = uv_pairs.iter().map(|(uv, _)| uv.clone()).collect();
+    let classified = classify_uv_loops(uv_only, tol_value);
+    if classified.is_empty() {
+        return None;
+    }
+
+    let mut result = Vec::new();
+    for (uv_loop, is_hole) in classified {
+        if let Some((_, world_loop)) = uv_pairs
+            .iter()
+            .find(|(orig_uv, _)| loops_equal(&uv_loop, orig_uv, tol_value))
+        {
+            if world_loop.len() < 3 {
+                continue;
+            }
+            let mut pts = world_loop.clone();
+            if (pts.first().unwrap() - pts.last().unwrap()).length() > tol_value {
+                pts.push(*pts.first().unwrap());
+            }
+            result.push(FaceIntersectionLoop { points: pts, is_hole });
+        }
+    }
+    if result.is_empty() {
+        None
+    } else {
+        Some(result)
+    }
+}
+
 fn intersect_faces_segments(
     shell_a: &Shell,
     face_a: FaceHandle,
@@ -1822,7 +1891,6 @@ fn segments_to_loops(segments: &[(Point3, Point3)], tol: f64) -> Vec<Vec<Point3>
         loop_points.push(nodes[start_node]);
         loop_points.push(nodes[current_node]);
 
-        let mut prev_edge = start_edge;
         loop {
             let mut next_edge = None;
             for &candidate in &adjacency[current_node] {
@@ -1857,7 +1925,6 @@ fn segments_to_loops(segments: &[(Point3, Point3)], tol: f64) -> Vec<Vec<Point3>
             let edge = edges[selected].clone();
             let next_node = if edge.a == current_node { edge.b } else { edge.a };
             loop_points.push(nodes[next_node]);
-            prev_edge = selected;
             current_node = next_node;
             if current_node == start_node {
                 break;
@@ -1874,6 +1941,28 @@ fn segments_to_loops(segments: &[(Point3, Point3)], tol: f64) -> Vec<Vec<Point3>
         }
     }
     loops
+}
+
+fn project_point_to_surface_uv(surface: &FaceSurface, point: Point3, tol: f64) -> Option<Point2> {
+    match surface {
+        FaceSurface::Plane(plane) => Some(plane.to_local(point)),
+        FaceSurface::Cylindrical(cylinder) => project_point_to_cylinder(cylinder, point, tol),
+        FaceSurface::Conical(cone) => project_point_to_cone(cone, point, tol),
+        _ => None,
+    }
+}
+
+fn loops_equal(loop_a: &[Point2], loop_b: &[Point2], tol: f64) -> bool {
+    if loop_a.len() != loop_b.len() {
+        return false;
+    }
+    let tol_sq = tol * tol;
+    for (a, b) in loop_a.iter().zip(loop_b.iter()) {
+        if (*a - *b).length_squared() > tol_sq {
+            return false;
+        }
+    }
+    true
 }
 
 fn intersect_line_segment(
@@ -1955,6 +2044,15 @@ pub struct FaceProjection {
     pub surface: FaceSurface,
     /// 面的所有环，包含外轮廓与孔洞。
     pub loops: Vec<FaceLoop2D>,
+}
+
+/// 交线环（带孔洞标记）。
+#[derive(Debug, Clone)]
+pub struct FaceIntersectionLoop {
+    /// 三维点序列，建议首尾重合。
+    pub points: Vec<Point3>,
+    /// `true` 表示孔洞，`false` 表示外轮廓。
+    pub is_hole: bool,
 }
 
 impl FaceProjection {
