@@ -1,9 +1,20 @@
 use fastcad_core::{
-    boolean::{build_loops_from_segments, FaceProjection},
+    boolean::{
+        build_loops_from_segments, intersect_faces, intersect_faces_loops, intersect_line_with_face,
+        FaceProjection,
+    },
+    geometry::{
+        conical::ConicalSurface,
+        cylindrical::CylindricalSurface,
+        line::Line,
+        plane::PlaneSurface,
+    },
     math::{Point2, Point3, Vector3},
     tolerance::Tolerance,
-    FaceHandle, Shell, Solid,
+    FaceHandle, FaceSurface, Shell, Solid,
 };
+use fastcad_core::ParametricSurface;
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_3};
 
 fn find_face_with_normal(shell: &Shell, normal: Vector3) -> FaceHandle {
     for (handle, face) in shell.faces() {
@@ -94,4 +105,223 @@ fn build_loops_handles_split_segments() {
     let loops = build_loops_from_segments(&segments, 1e-9);
     assert_eq!(loops.len(), 1);
     assert_eq!(loops[0].len(), 4);
+}
+
+#[test]
+fn intersect_line_with_planar_face_single_point() {
+    let tol = Tolerance::default();
+    let solid =
+        Solid::axis_aligned_box(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0)).unwrap();
+    let shell = solid.primary_shell();
+    let face = find_face_with_normal(shell, Vector3::new(0.0, 0.0, 1.0));
+    let line = Line::new(Point3::new(0.5, 0.5, -1.0), Point3::new(0.5, 0.5, 2.0));
+    let hits = intersect_line_with_face(shell, face, &line, tol);
+    assert_eq!(hits.len(), 1);
+    let hit = hits[0];
+    assert!((hit.z - 1.0).abs() <= 1e-9);
+    assert!((hit.x - 0.5).abs() <= 1e-9);
+    assert!((hit.y - 0.5).abs() <= 1e-9);
+}
+
+#[test]
+fn intersect_line_with_planar_face_segment_clip() {
+    let tol = Tolerance::default();
+    let solid =
+        Solid::axis_aligned_box(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0)).unwrap();
+    let shell = solid.primary_shell();
+    let face = find_face_with_normal(shell, Vector3::new(0.0, 0.0, 1.0));
+    let line = Line::new(Point3::new(0.2, 0.2, 1.0), Point3::new(0.8, 0.2, 1.0));
+    let hits = intersect_line_with_face(shell, face, &line, tol);
+    assert_eq!(hits.len(), 2);
+    let mut sorted = hits.clone();
+    sorted.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
+    assert!((sorted[0] - Point3::new(0.2, 0.2, 1.0)).length() <= 1e-9);
+    assert!((sorted[1] - Point3::new(0.8, 0.2, 1.0)).length() <= 1e-9);
+}
+
+#[test]
+fn intersect_line_with_planar_face_no_intersection() {
+    let tol = Tolerance::default();
+    let solid =
+        Solid::axis_aligned_box(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0)).unwrap();
+    let shell = solid.primary_shell();
+    let face = find_face_with_normal(shell, Vector3::new(0.0, 0.0, 1.0));
+    let line = Line::new(Point3::new(1.2, 0.5, 1.0), Point3::new(1.5, 0.5, 1.0));
+    let hits = intersect_line_with_face(shell, face, &line, tol);
+    assert!(hits.is_empty());
+}
+
+#[test]
+fn intersect_faces_returns_single_segment() {
+    let tol = Tolerance::default();
+    let box_a =
+        Solid::axis_aligned_box(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0)).unwrap();
+    let box_b =
+        Solid::axis_aligned_box(Point3::new(0.5, -0.5, 0.0), Point3::new(1.5, 1.5, 1.5)).unwrap();
+
+    let shell_a = box_a.primary_shell();
+    let shell_b = box_b.primary_shell();
+
+    let face_a = find_face_with_normal(shell_a, Vector3::new(0.0, 0.0, 1.0));
+    let face_b = find_face_with_normal(shell_b, Vector3::new(-1.0, 0.0, 0.0));
+
+    let segments = intersect_faces(shell_a, face_a, shell_b, face_b, tol)
+        .expect("expected intersection segments");
+    assert_eq!(segments.len(), 1);
+    let (start, end) = segments[0];
+    assert!((start.z - 1.0).abs() <= 1e-9 && (end.z - 1.0).abs() <= 1e-9);
+    assert!((start.x - 0.5).abs() <= 1e-9 && (end.x - 0.5).abs() <= 1e-9);
+    let mut ys = [start.y, end.y];
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert!((ys[0] - 0.0).abs() <= 1e-9);
+    assert!((ys[1] - 1.0).abs() <= 1e-9);
+}
+
+#[test]
+fn intersect_faces_none_when_disjoint() {
+    let tol = Tolerance::default();
+    let box_a =
+        Solid::axis_aligned_box(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0)).unwrap();
+    let box_b =
+        Solid::axis_aligned_box(Point3::new(2.0, 2.0, 2.0), Point3::new(3.0, 3.0, 3.0)).unwrap();
+
+    let shell_a = box_a.primary_shell();
+    let shell_b = box_b.primary_shell();
+
+    let face_a = find_face_with_normal(shell_a, Vector3::new(0.0, 0.0, 1.0));
+    let face_b = find_face_with_normal(shell_b, Vector3::new(0.0, 0.0, 1.0));
+
+    assert!(intersect_faces(shell_a, face_a, shell_b, face_b, tol).is_none());
+}
+
+#[test]
+fn intersect_line_with_cylindrical_face_hits() {
+    let tol = Tolerance::default();
+    let (shell, face, _) = build_cylindrical_patch_shell();
+    let line = Line::new(Point3::new(2.0, 0.0, 0.5), Point3::new(-1.0, 0.0, 0.5));
+    let hits = intersect_line_with_face(&shell, face, &line, tol);
+    assert_eq!(hits.len(), 1);
+    let hit = hits[0];
+    assert!((hit.x - 1.0).abs() <= 1e-9);
+    assert!((hit.z - 0.5).abs() <= 1e-9);
+}
+
+#[test]
+fn intersect_faces_cylinder_plane_segment() {
+    let tol = Tolerance::default();
+    let (cyl_shell, cyl_face, _) = build_cylindrical_patch_shell();
+    let (plane_shell, plane_face) = build_plane_cut_face();
+
+    let segments = intersect_faces(&cyl_shell, cyl_face, &plane_shell, plane_face, tol)
+        .expect("expected intersection");
+    assert_eq!(segments.len(), 1);
+    let (start, end) = segments[0];
+    assert!((start.x - 1.0).abs() <= 1e-9);
+    assert!((end.x - 1.0).abs() <= 1e-9);
+}
+
+#[test]
+fn intersect_line_with_conical_face_hits() {
+    let tol = Tolerance::default();
+    let (shell, face, cone) = build_conical_patch_shell();
+    let target = cone.evaluate(Point2::new(0.0, 1.0));
+    let line =
+        Line::new(target + Vector3::new(0.0, -1.0, 0.0), target + Vector3::new(0.0, 1.0, 0.0));
+    let hits = intersect_line_with_face(&shell, face, &line, tol);
+    assert_eq!(hits.len(), 1);
+    assert!((hits[0] - target).length() <= 1e-9);
+}
+
+#[test]
+fn intersect_faces_loops_cylinder_plane_circle() {
+    let tol = Tolerance::default();
+    let (cyl_shell, cyl_face, _) = build_cylindrical_patch_shell();
+    let (plane_shell, plane_face) = build_plane_cap_face();
+    let loops = intersect_faces_loops(&cyl_shell, cyl_face, &plane_shell, plane_face, tol)
+        .expect("closed loop expected");
+    assert_eq!(loops.len(), 1);
+    let loop_points = &loops[0];
+    assert!(loop_points.len() > 6);
+    let first = loop_points.first().unwrap();
+    let last = loop_points.last().unwrap();
+    assert!((*first - *last).length() <= 1e-6);
+}
+
+fn build_cylindrical_patch_shell() -> (Shell, FaceHandle, CylindricalSurface) {
+    let mut shell = Shell::new();
+    let base_plane = PlaneSurface::new(Point3::new(0.0, 0.0, 0.0), Vector3::X, Vector3::Y).unwrap();
+    let cylinder = CylindricalSurface::new(base_plane, 1.0, Vector3::Z).expect("cylinder");
+
+    let v0 = cylinder.evaluate(Point2::new(0.0, 0.0));
+    let v1 = cylinder.evaluate(Point2::new(FRAC_PI_2, 0.0));
+    let v2 = cylinder.evaluate(Point2::new(FRAC_PI_2, 1.0));
+    let v3 = cylinder.evaluate(Point2::new(0.0, 1.0));
+
+    let vertices = [
+        shell.add_vertex(v0),
+        shell.add_vertex(v1),
+        shell.add_vertex(v2),
+        shell.add_vertex(v3),
+    ];
+
+    let face = shell
+        .add_face_with_surface(&vertices, FaceSurface::Cylindrical(cylinder))
+        .expect("append cylindrical face");
+    (shell, face, cylinder)
+}
+
+fn build_plane_cut_face() -> (Shell, FaceHandle) {
+    let mut shell = Shell::new();
+    let plane = PlaneSurface::new(Point3::new(1.0, 0.0, 0.0), Vector3::Z, Vector3::Y).unwrap();
+    let verts = [
+        shell.add_vertex(Point3::new(1.0, -0.2, 0.0)),
+        shell.add_vertex(Point3::new(1.0, 0.2, 0.0)),
+        shell.add_vertex(Point3::new(1.0, 0.2, 1.0)),
+        shell.add_vertex(Point3::new(1.0, -0.2, 1.0)),
+    ];
+    let face = shell
+        .add_face_with_surface(&verts, FaceSurface::Plane(plane))
+        .expect("append plane face");
+    (shell, face)
+}
+
+fn build_plane_cap_face() -> (Shell, FaceHandle) {
+    let mut shell = Shell::new();
+    let plane = PlaneSurface::new(Point3::new(0.0, 0.0, 0.5), Vector3::X, Vector3::Y).unwrap();
+    let verts = [
+        shell.add_vertex(Point3::new(-1.2, -1.2, 0.5)),
+        shell.add_vertex(Point3::new(1.2, -1.2, 0.5)),
+        shell.add_vertex(Point3::new(1.2, 1.2, 0.5)),
+        shell.add_vertex(Point3::new(-1.2, 1.2, 0.5)),
+    ];
+    let face = shell
+        .add_face_with_surface(&verts, FaceSurface::Plane(plane))
+        .expect("append plane cap face");
+    (shell, face)
+}
+
+fn build_conical_patch_shell() -> (Shell, FaceHandle, ConicalSurface) {
+    let mut shell = Shell::new();
+    let apex = Point3::new(0.0, 0.0, -0.5);
+    let axis = Vector3::Z;
+    let base_plane = PlaneSurface::new(Point3::new(0.0, 0.0, 0.0), Vector3::X, Vector3::Y).unwrap();
+    let semi_angle = std::f64::consts::PI / 6.0;
+    let cone = ConicalSurface::new(apex, axis, base_plane, semi_angle).expect("cone");
+
+    let v0 = cone.evaluate(Point2::new(0.0, 0.8));
+    let v1 = cone.evaluate(Point2::new(FRAC_PI_3, 0.8));
+    let v2 = cone.evaluate(Point2::new(FRAC_PI_3, 1.2));
+    let v3 = cone.evaluate(Point2::new(0.0, 1.2));
+
+    let vertices = [
+        shell.add_vertex(v0),
+        shell.add_vertex(v1),
+        shell.add_vertex(v2),
+        shell.add_vertex(v3),
+    ];
+
+    let face = shell
+        .add_face_with_surface(&vertices, FaceSurface::Conical(cone))
+        .expect("append conical face");
+    (shell, face, cone)
 }

@@ -1,14 +1,16 @@
 //! 简化布尔运算原型（仅支持轴对齐盒体）。
 
 use crate::{
-    brep::{FaceHandle, FaceSurface, Shell, Solid, VertexHandle},
+    brep::{FaceHandle, FaceSurface, HalfEdgeHandle, Shell, Solid, VertexHandle},
     error::KernelError,
-    geometry::{conical::ConicalSurface, cylindrical::CylindricalSurface, plane::PlaneSurface},
+    geometry::{
+        conical::ConicalSurface, cylindrical::CylindricalSurface, line::Line, plane::PlaneSurface,
+    },
     math::{normalize_or_zero, Point2, Point3, Vector3},
     tolerance::Tolerance,
     ParametricSurface,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
 
 /// 盒体交集。
@@ -610,6 +612,97 @@ pub fn intersect_planar_faces(
     None
 }
 
+/// 线段与面的交点（当前支持平面面片）。
+pub fn intersect_line_with_face(
+    shell: &Shell,
+    face_handle: FaceHandle,
+    line: &Line,
+    tol: Tolerance,
+) -> Vec<Point3> {
+    let face = shell.face(face_handle);
+    match face.surface() {
+        FaceSurface::Plane(plane) => {
+            let plane = *plane;
+            if let Some(polygon) = face_polygon(shell, face_handle, tol.distance) {
+                intersect_line_with_planar_face(&plane, &polygon, line, tol.distance)
+                    .into_iter()
+                    .map(|(point, _)| point)
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        }
+        FaceSurface::Cylindrical(cylinder) => {
+            intersect_line_with_cylindrical_face(shell, face_handle, cylinder, line, tol)
+        }
+        FaceSurface::Conical(cone) => {
+            intersect_line_with_conical_face(shell, face_handle, cone, line, tol)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// 通用面面求交封装，优先处理平面组合，必要时回退到基于边界取样的线段结果。
+pub fn intersect_faces(
+    shell_a: &Shell,
+    face_a: FaceHandle,
+    shell_b: &Shell,
+    face_b: FaceHandle,
+    tol: Tolerance,
+) -> Option<Vec<(Point3, Point3)>> {
+    let segments = intersect_faces_segments(shell_a, face_a, shell_b, face_b, tol);
+    if segments.is_empty() {
+        None
+    } else {
+        Some(segments)
+    }
+}
+
+/// 面面求交并返回每条闭合曲线的采样点序列。
+pub fn intersect_faces_loops(
+    shell_a: &Shell,
+    face_a: FaceHandle,
+    shell_b: &Shell,
+    face_b: FaceHandle,
+    tol: Tolerance,
+) -> Option<Vec<Vec<Point3>>> {
+    let segments = intersect_faces_segments(shell_a, face_a, shell_b, face_b, tol);
+    if segments.is_empty() {
+        return None;
+    }
+    let loops = segments_to_loops(&segments, tol.distance);
+    if loops.is_empty() {
+        None
+    } else {
+        Some(loops)
+    }
+}
+
+fn intersect_faces_segments(
+    shell_a: &Shell,
+    face_a: FaceHandle,
+    shell_b: &Shell,
+    face_b: FaceHandle,
+    tol: Tolerance,
+) -> Vec<(Point3, Point3)> {
+    if let Some(segments) = intersect_planar_faces(shell_a, face_a, shell_b, face_b, tol) {
+        if !segments.is_empty() {
+            return segments;
+        }
+    }
+
+    let mut points = collect_edge_face_intersections(shell_a, face_a, shell_b, face_b, tol);
+    if points.len() < 2 {
+        points = collect_edge_face_intersections(shell_b, face_b, shell_a, face_a, tol);
+    }
+
+    if points.len() < 2 {
+        return Vec::new();
+    }
+
+    segments_from_points(&points, tol.distance)
+}
+
 /// 两个平面的交线段（仅支持无孔平面）。
 fn intersect_two_planes(
     plane_a: PlaneSurface,
@@ -762,37 +855,37 @@ fn intersect_plane_cylinder(
         let sin_angle = (1.0 - cos_angle * cos_angle).sqrt();
 
         if sin_angle < tol.distance {
-        // 平面垂直于轴线：结果是圆
-        let radius = cylinder.radius();
-        let circle_center = center_on_plane;
+            // 平面垂直于轴线：结果是圆
+            let radius = cylinder.radius();
+            let circle_center = center_on_plane;
 
-        // 在平面内生成圆的采样点
-        let num_samples = 32;
-        let mut segments = Vec::new();
-        let poly_world = face_polygon(plane_shell, plane_face, tol.distance)?;
-        let poly_local: Vec<_> = poly_world.iter().map(|p| plane.to_local(*p)).collect();
+            // 在平面内生成圆的采样点
+            let num_samples = 32;
+            let mut segments = Vec::new();
+            let poly_world = face_polygon(plane_shell, plane_face, tol.distance)?;
+            let poly_local: Vec<_> = poly_world.iter().map(|p| plane.to_local(*p)).collect();
 
-        for i in 0..num_samples {
-            let u1 = 2.0 * std::f64::consts::PI * (i as f64) / (num_samples as f64);
-            let u2 = 2.0 * std::f64::consts::PI * ((i + 1) as f64) / (num_samples as f64);
+            for i in 0..num_samples {
+                let u1 = 2.0 * std::f64::consts::PI * (i as f64) / (num_samples as f64);
+                let u2 = 2.0 * std::f64::consts::PI * ((i + 1) as f64) / (num_samples as f64);
 
-            let p1 = circle_center
-                + plane.u_axis() * (radius * u1.cos())
-                + plane.v_axis() * (radius * u1.sin());
-            let p2 = circle_center
-                + plane.u_axis() * (radius * u2.cos())
-                + plane.v_axis() * (radius * u2.sin());
+                let p1 = circle_center
+                    + plane.u_axis() * (radius * u1.cos())
+                    + plane.v_axis() * (radius * u1.sin());
+                let p2 = circle_center
+                    + plane.u_axis() * (radius * u2.cos())
+                    + plane.v_axis() * (radius * u2.sin());
 
-            if point_in_polygon_2d(&plane.to_local(p1), &poly_local, tol.distance) {
-                segments.push((p1, p2));
+                if point_in_polygon_2d(&plane.to_local(p1), &poly_local, tol.distance) {
+                    segments.push((p1, p2));
+                }
             }
-        }
 
-        return if segments.is_empty() {
-            None
-        } else {
-            Some(segments)
-        };
+            return if segments.is_empty() {
+                None
+            } else {
+                Some(segments)
+            };
         }
 
         // 椭圆情况：椭圆长轴半径 = 圆柱半径 / sin(夹角)
@@ -1151,6 +1244,636 @@ fn clip_line_with_polygon(
         }
     }
     intervals
+}
+
+fn intersect_line_with_planar_face(
+    plane: &PlaneSurface,
+    polygon: &[Point3],
+    line: &Line,
+    tol: f64,
+) -> Vec<(Point3, f64)> {
+    if polygon.len() < 3 {
+        return Vec::new();
+    }
+    let start = line.start();
+    let end = line.end();
+    let dir = end - start;
+    let normal = plane.normal();
+    let mut result: Vec<(Point3, f64)> = Vec::new();
+
+    let denom = dir.dot(normal);
+    if denom.abs() > tol {
+        let diff = plane.origin() - start;
+        let t = diff.dot(normal) / denom;
+        if t >= -tol && t <= 1.0 + tol {
+            let point = start + dir * t;
+            let uv = plane.to_local(point);
+            let polygon_uv: Vec<Point2> = polygon.iter().map(|p| plane.to_local(*p)).collect();
+            if point_in_polygon(&polygon_uv, uv, tol) {
+                push_unique_point_with_param(&mut result, point, t, tol);
+            }
+        }
+        return result;
+    }
+
+    // 线段与平面平行：若线段落在平面上，则裁剪至多边形范围
+    let start_proj = plane.project(start);
+    let end_proj = plane.project(end);
+    if start_proj.distance.abs() > tol || end_proj.distance.abs() > tol {
+        return result;
+    }
+
+    let polygon_uv: Vec<Point2> = polygon.iter().map(|p| plane.to_local(*p)).collect();
+    let seg_start = start_proj.uv;
+    let seg_end = end_proj.uv;
+    let mut ts = Vec::new();
+    if point_in_polygon(&polygon_uv, seg_start, tol) {
+        ts.push(0.0);
+    }
+    if point_in_polygon(&polygon_uv, seg_end, tol) {
+        ts.push(1.0);
+    }
+
+    for i in 0..polygon_uv.len() {
+        let a = polygon_uv[i];
+        let b = polygon_uv[(i + 1) % polygon_uv.len()];
+        for t in segment_segment_intersections(seg_start, seg_end, a, b, tol) {
+            ts.push(t);
+        }
+    }
+
+    if ts.is_empty() {
+        return result;
+    }
+
+    ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    ts.dedup_by(|a, b| (*a - *b).abs() <= tol);
+
+    let mut intervals = Vec::new();
+    for pair in ts.windows(2) {
+        let t0 = pair[0];
+        let t1 = pair[1];
+        if (t1 - t0) <= tol {
+            continue;
+        }
+        let mid = (t0 + t1) * 0.5;
+        let mid_uv = Point2::new(
+            seg_start.x + (seg_end.x - seg_start.x) * mid,
+            seg_start.y + (seg_end.y - seg_start.y) * mid,
+        );
+        if point_in_polygon(&polygon_uv, mid_uv, tol) {
+            intervals.push((t0.clamp(0.0, 1.0), t1.clamp(0.0, 1.0)));
+        }
+    }
+
+    if intervals.is_empty() {
+        return result;
+    }
+
+    for (t0, t1) in intervals {
+        let p0 = start + dir * t0;
+        let p1 = start + dir * t1;
+        push_unique_point_with_param(&mut result, p0, t0, tol);
+        push_unique_point_with_param(&mut result, p1, t1, tol);
+    }
+    result
+}
+
+fn intersect_line_with_cylindrical_face(
+    shell: &Shell,
+    face_handle: FaceHandle,
+    cylinder: &CylindricalSurface,
+    line: &Line,
+    tol: Tolerance,
+) -> Vec<Point3> {
+    let projection = match FaceProjection::from_face(shell, face_handle, tol) {
+        Some(proj) => proj,
+        None => return Vec::new(),
+    };
+    let tol_value = tol.distance;
+    let start = line.start();
+    let end = line.end();
+    let dir = end - start;
+    if dir.length_squared() <= tol_value * tol_value {
+        return Vec::new();
+    }
+
+    let origin = cylinder.center_line_origin();
+    let axis = cylinder.axis_direction();
+    let base_plane = cylinder.base_plane();
+    let u_axis = base_plane.u_axis();
+    let v_axis = base_plane.v_axis();
+    let radius = cylinder.radius();
+
+    let start_rel = start - origin;
+    let dx = dir.dot(u_axis);
+    let dy = dir.dot(v_axis);
+    let x0 = start_rel.dot(u_axis);
+    let y0 = start_rel.dot(v_axis);
+
+    let mut params = Vec::new();
+    let a = dx * dx + dy * dy;
+    let b = 2.0 * (x0 * dx + y0 * dy);
+    let c = x0 * x0 + y0 * y0 - radius * radius;
+
+    if a.abs() <= tol_value {
+        if b.abs() <= tol_value {
+            let dist_sq = x0 * x0 + y0 * y0;
+            if (dist_sq - radius * radius).abs() <= tol_value * (radius.abs() + 1.0) {
+                params.push(0.0);
+                params.push(1.0);
+            }
+        } else {
+            params.push(-c / b);
+        }
+    } else {
+        let discriminant = b * b - 4.0 * a * c;
+        if discriminant >= -tol_value {
+            let sqrt_disc = if discriminant < 0.0 {
+                0.0
+            } else {
+                discriminant.sqrt()
+            };
+            params.push((-b - sqrt_disc) / (2.0 * a));
+            params.push((-b + sqrt_disc) / (2.0 * a));
+        }
+    }
+    params.push(0.0);
+    params.push(1.0);
+
+    let mut result = Vec::new();
+    for t in params {
+        if t < -tol_value || t > 1.0 + tol_value {
+            continue;
+        }
+        let t_clamped = t.clamp(0.0, 1.0);
+        let point = start + dir * t_clamped;
+        let rel = point - origin;
+        let radial = rel - axis * rel.dot(axis);
+        let radial_sq = radial.length_squared();
+        if (radial_sq - radius * radius).abs() > tol_value * (radius.abs() + 1.0) {
+            continue;
+        }
+        if let Some(uv) = project_point_to_cylinder(cylinder, point, tol_value) {
+            if uv_inside_projection(&projection, uv, tol_value) {
+                push_unique_point(&mut result, point, tol_value);
+            }
+        }
+    }
+    result
+}
+
+fn intersect_line_with_conical_face(
+    shell: &Shell,
+    face_handle: FaceHandle,
+    cone: &ConicalSurface,
+    line: &Line,
+    tol: Tolerance,
+) -> Vec<Point3> {
+    let projection = match FaceProjection::from_face(shell, face_handle, tol) {
+        Some(proj) => proj,
+        None => return Vec::new(),
+    };
+    let tol_value = tol.distance;
+    let start = line.start();
+    let end = line.end();
+    let dir = end - start;
+    if dir.length_squared() <= tol_value * tol_value {
+        return Vec::new();
+    }
+
+    let apex = cone.apex();
+    let axis = cone.axis_direction();
+    let tan_a = cone.semi_angle().tan();
+    let tan_sq = tan_a * tan_a;
+
+    let x0_vec = start - apex;
+    let dx_vec = dir;
+    let xa = x0_vec.dot(axis);
+    let da = dx_vec.dot(axis);
+    let xr = x0_vec - axis * xa;
+    let dr = dx_vec - axis * da;
+
+    let a = dr.length_squared() - tan_sq * da * da;
+    let b = 2.0 * (xr.dot(dr) - tan_sq * xa * da);
+    let c = xr.length_squared() - tan_sq * xa * xa;
+
+    let mut params = Vec::new();
+    if a.abs() <= tol_value {
+        if b.abs() <= tol_value {
+            if c.abs() <= tol_value {
+                params.push(0.0);
+                params.push(1.0);
+            }
+        } else {
+            params.push(-c / b);
+        }
+    } else {
+        let discriminant = b * b - 4.0 * a * c;
+        if discriminant >= -tol_value {
+            let sqrt_disc = if discriminant < 0.0 {
+                0.0
+            } else {
+                discriminant.sqrt()
+            };
+            params.push((-b - sqrt_disc) / (2.0 * a));
+            params.push((-b + sqrt_disc) / (2.0 * a));
+        }
+    }
+    params.push(0.0);
+    params.push(1.0);
+
+    let mut result = Vec::new();
+    for t in params {
+        if t < -tol_value || t > 1.0 + tol_value {
+            continue;
+        }
+        let t_clamped = t.clamp(0.0, 1.0);
+        let point = start + dir * t_clamped;
+        let vec = point - apex;
+        let m = vec.dot(axis);
+        if m < -tol_value {
+            continue;
+        }
+        let radial = vec - axis * m;
+        let residual = radial.length_squared() - tan_sq * m * m;
+        if residual.abs() > tol_value * (m.abs() + 1.0) {
+            continue;
+        }
+        if let Some(uv) = project_point_to_cone(cone, point, tol_value) {
+            if uv_inside_projection(&projection, uv, tol_value) {
+                push_unique_point(&mut result, point, tol_value);
+            }
+        }
+    }
+    result
+}
+
+fn segment_segment_intersections(
+    seg_start: Point2,
+    seg_end: Point2,
+    edge_start: Point2,
+    edge_end: Point2,
+    tol: f64,
+) -> Vec<f64> {
+    let seg_dir = Point2::new(seg_end.x - seg_start.x, seg_end.y - seg_start.y);
+    let edge_dir = Point2::new(edge_end.x - edge_start.x, edge_end.y - edge_start.y);
+    let denom = seg_dir.x * edge_dir.y - seg_dir.y * edge_dir.x;
+    let diff = Point2::new(edge_start.x - seg_start.x, edge_start.y - seg_start.y);
+
+    if denom.abs() <= tol {
+        // 共线处理：取重叠区间端点
+        let cross = diff.x * seg_dir.y - diff.y * seg_dir.x;
+        if cross.abs() > tol {
+            return Vec::new();
+        }
+        let axis = if seg_dir.x.abs() >= seg_dir.y.abs() {
+            (seg_start.x, seg_end.x, edge_start.x, edge_end.x)
+        } else {
+            (seg_start.y, seg_end.y, edge_start.y, edge_end.y)
+        };
+        let (s0, s1) = (axis.0.min(axis.1), axis.0.max(axis.1));
+        let (e0, e1) = (axis.2.min(axis.3), axis.2.max(axis.3));
+        let overlap_start = s0.max(e0);
+        let overlap_end = s1.min(e1);
+        if overlap_end < overlap_start - tol {
+            return Vec::new();
+        }
+        let t_candidates = [overlap_start, overlap_end];
+        let seg_length = (seg_dir.x.powi(2) + seg_dir.y.powi(2)).sqrt();
+        if seg_length <= tol {
+            return Vec::new();
+        }
+        let mut hits = Vec::new();
+        for value in t_candidates.iter() {
+            let t = if seg_dir.x.abs() >= seg_dir.y.abs() {
+                if seg_dir.x.abs() <= tol {
+                    continue;
+                }
+                (value - seg_start.x) / seg_dir.x
+            } else {
+                if seg_dir.y.abs() <= tol {
+                    continue;
+                }
+                (value - seg_start.y) / seg_dir.y
+            };
+            if t >= -tol && t <= 1.0 + tol {
+                hits.push(t);
+            }
+        }
+        return hits;
+    }
+
+    let t = (diff.x * edge_dir.y - diff.y * edge_dir.x) / denom;
+    let u = (diff.x * seg_dir.y - diff.y * seg_dir.x) / denom;
+    if t >= -tol && t <= 1.0 + tol && u >= -tol && u <= 1.0 + tol {
+        vec![t]
+    } else {
+        Vec::new()
+    }
+}
+
+fn push_unique_point_with_param(
+    points: &mut Vec<(Point3, f64)>,
+    candidate: Point3,
+    parameter: f64,
+    tol: f64,
+) {
+    if points
+        .iter()
+        .any(|(p, _)| (*p - candidate).length_squared() <= tol * tol)
+    {
+        return;
+    }
+    points.push((candidate, parameter));
+}
+
+fn push_unique_point(points: &mut Vec<Point3>, candidate: Point3, tol: f64) {
+    if points
+        .iter()
+        .any(|p| (*p - candidate).length_squared() <= tol * tol)
+    {
+        return;
+    }
+    points.push(candidate);
+}
+
+fn uv_inside_projection(projection: &FaceProjection, uv: Point2, tol: f64) -> bool {
+    let angles = [uv.x, uv.x + TAU, uv.x - TAU];
+    for angle in angles {
+        let test_uv = Point2::new(angle, uv.y);
+        let mut inside_outer = false;
+        let mut inside_hole = false;
+        for loop_data in &projection.loops {
+            if point_in_polygon(&loop_data.points, test_uv, tol) {
+                if loop_data.is_hole {
+                    inside_hole = true;
+                    break;
+                } else {
+                    inside_outer = true;
+                }
+            }
+        }
+        if inside_outer && !inside_hole {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_edge_face_intersections(
+    shell_a: &Shell,
+    face_a: FaceHandle,
+    shell_b: &Shell,
+    face_b: FaceHandle,
+    tol: Tolerance,
+) -> Vec<Point3> {
+    let tol_value = tol.distance;
+    let loops = shell_a.face_loops_indices(face_a, tol_value);
+    let mut points = Vec::new();
+
+    let mut process_loop = |indices: &[usize]| {
+        if indices.len() < 2 {
+            return;
+        }
+        for i in 0..indices.len() {
+            let start_idx = indices[i];
+            let end_idx = indices[(i + 1) % indices.len()];
+            if start_idx == end_idx {
+                continue;
+            }
+            let start = shell_a.vertex_position(VertexHandle(start_idx));
+            let end = shell_a.vertex_position(VertexHandle(end_idx));
+            if (start - end).length_squared() <= tol_value * tol_value {
+                continue;
+            }
+            let edge_line = Line::new(start, end);
+            let hits = intersect_line_with_face(shell_b, face_b, &edge_line, tol);
+            for hit in hits {
+                push_unique_point(&mut points, hit, tol_value);
+            }
+        }
+    };
+
+    for indices in loops.outlines.iter() {
+        process_loop(indices);
+    }
+    for indices in loops.holes.iter() {
+        process_loop(indices);
+    }
+    points
+}
+
+fn segments_from_points(points: &[Point3], tol: f64) -> Vec<(Point3, Point3)> {
+    if points.len() < 2 {
+        return Vec::new();
+    }
+    let (origin, direction) = match principal_direction(points, tol) {
+        Some(value) => value,
+        None => return Vec::new(),
+    };
+
+    let mut projected: Vec<(f64, Point3)> = points
+        .iter()
+        .map(|p| (((*p - origin).dot(direction)), *p))
+        .collect();
+    projected.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut cleaned: Vec<(f64, Point3)> = Vec::new();
+    let tol_sq = tol * tol;
+    for (t, point) in projected {
+        if let Some((prev_t, prev_point)) = cleaned.last() {
+            if (t - *prev_t).abs() <= tol && (*prev_point - point).length_squared() <= tol_sq {
+                continue;
+            }
+        }
+        cleaned.push((t, point));
+    }
+
+    if cleaned.len() < 2 {
+        return Vec::new();
+    }
+
+    let gap_tol = (tol * 10.0).max(tol);
+    let mut groups: Vec<Vec<(f64, Point3)>> = Vec::new();
+    let mut current = Vec::new();
+    let mut prev_t: Option<f64> = None;
+    for (t, point) in cleaned {
+        if let Some(prev) = prev_t {
+            if (t - prev).abs() > gap_tol {
+                if !current.is_empty() {
+                    groups.push(current);
+                    current = Vec::new();
+                }
+            }
+        }
+        current.push((t, point));
+        prev_t = Some(t);
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+
+    let mut segments = Vec::new();
+    for mut group in groups {
+        if group.len() < 2 {
+            continue;
+        }
+        if group.len() % 2 != 0 {
+            group.pop();
+        }
+        for pair in group.chunks(2) {
+            if pair.len() != 2 {
+                continue;
+            }
+            if (pair[1].0 - pair[0].0).abs() <= tol {
+                continue;
+            }
+            segments.push((pair[0].1, pair[1].1));
+        }
+    }
+    segments
+}
+
+fn principal_direction(points: &[Point3], tol: f64) -> Option<(Point3, Vector3)> {
+    if points.len() < 2 {
+        return None;
+    }
+    let origin = points[0];
+    let mut farthest = origin;
+    let mut max_dist = 0.0;
+    for &point in points.iter().skip(1) {
+        let diff = point - origin;
+        let dist = diff.length_squared();
+        if dist > max_dist {
+            max_dist = dist;
+            farthest = point;
+        }
+    }
+    if max_dist <= tol * tol {
+        return None;
+    }
+    let dir = (farthest - origin).normalize();
+    if dir.length_squared() <= tol * tol {
+        None
+    } else {
+        Some((origin, dir))
+    }
+}
+
+fn segments_to_loops(segments: &[(Point3, Point3)], tol: f64) -> Vec<Vec<Point3>> {
+    if segments.is_empty() {
+        return Vec::new();
+    }
+    let tol_sq = tol * tol;
+    let mut nodes: Vec<Point3> = Vec::new();
+    let mut find_or_insert = |point: Point3| {
+        for (idx, existing) in nodes.iter().enumerate() {
+            if (*existing - point).length_squared() <= tol_sq {
+                return idx;
+            }
+        }
+        nodes.push(point);
+        nodes.len() - 1
+    };
+
+    #[derive(Clone)]
+    struct Edge {
+        a: usize,
+        b: usize,
+        used: bool,
+    }
+
+    let mut edges: Vec<Edge> = Vec::with_capacity(segments.len());
+    let mut adjacency: Vec<Vec<usize>> = Vec::new();
+
+    for &(p0, p1) in segments {
+        let a_idx = find_or_insert(p0);
+        let b_idx = find_or_insert(p1);
+        if a_idx == b_idx {
+            continue;
+        }
+        let edge_idx = edges.len();
+        edges.push(Edge {
+            a: a_idx,
+            b: b_idx,
+            used: false,
+        });
+        if adjacency.len() <= a_idx {
+            adjacency.resize_with(a_idx + 1, Vec::new);
+        }
+        if adjacency.len() <= b_idx {
+            adjacency.resize_with(b_idx + 1, Vec::new);
+        }
+        adjacency[a_idx].push(edge_idx);
+        adjacency[b_idx].push(edge_idx);
+    }
+
+    let mut loops = Vec::new();
+    for edge_index in 0..edges.len() {
+        if edges[edge_index].used {
+            continue;
+        }
+        let mut loop_points = Vec::new();
+        let start_edge = edge_index;
+        let start_node = edges[start_edge].a;
+        let mut current_node = edges[start_edge].b;
+        edges[start_edge].used = true;
+        loop_points.push(nodes[start_node]);
+        loop_points.push(nodes[current_node]);
+
+        let mut prev_edge = start_edge;
+        loop {
+            let mut next_edge = None;
+            for &candidate in &adjacency[current_node] {
+                if edges[candidate].used {
+                    continue;
+                }
+                let edge = &edges[candidate];
+                let other_node = if edge.a == current_node { edge.b } else { edge.a };
+                if loop_points.len() > 1 {
+                    let prev_point = loop_points[loop_points.len() - 2];
+                    let current_point = loop_points[loop_points.len() - 1];
+                    let prospective = nodes[other_node];
+                    let v1 = (current_point - prev_point).normalize();
+                    let v2 = (prospective - current_point).normalize();
+                    if v1.length_squared() > 0.0
+                        && v2.length_squared() > 0.0
+                        && (v1 - v2).length_squared() <= tol_sq
+                    {
+                        // Prefer continuing roughly straight when possible
+                        next_edge = Some(candidate);
+                        break;
+                    }
+                }
+                next_edge.get_or_insert(candidate);
+            }
+
+            let selected = match next_edge {
+                Some(idx) => idx,
+                None => break,
+            };
+            edges[selected].used = true;
+            let edge = edges[selected].clone();
+            let next_node = if edge.a == current_node { edge.b } else { edge.a };
+            loop_points.push(nodes[next_node]);
+            prev_edge = selected;
+            current_node = next_node;
+            if current_node == start_node {
+                break;
+            }
+        }
+
+        if current_node == start_node && loop_points.len() > 3 {
+            if (loop_points.first().unwrap() - loop_points.last().unwrap()).length_squared()
+                > tol_sq
+            {
+                loop_points.push(loop_points[0]);
+            }
+            loops.push(loop_points);
+        }
+    }
+    loops
 }
 
 fn intersect_line_segment(
@@ -1727,6 +2450,122 @@ fn project_point_to_cone(
     Some(Point2::new(u_normalized, v.max(0.0)))
 }
 
+fn minimal_covering_arc(points: &[Point2], tol: f64) -> Option<(f64, f64)> {
+    if points.is_empty() {
+        return None;
+    }
+    let mut angles: Vec<f64> = points.iter().map(|p| p.x.rem_euclid(TAU)).collect();
+    angles.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    angles.dedup_by(|a, b| (*a - *b).abs() <= tol);
+    if angles.is_empty() {
+        return None;
+    }
+    if angles.len() == 1 {
+        let angle = angles[0];
+        return Some((angle, angle));
+    }
+    let n = angles.len();
+    let mut best_start = angles[0];
+    let mut best_len = TAU;
+    for i in 0..n {
+        let start = angles[i];
+        let mut end = start;
+        for k in 1..n {
+            let idx = (i + k) % n;
+            let mut angle = angles[idx];
+            if angle < start {
+                angle += TAU;
+            }
+            if angle > end {
+                end = angle;
+            }
+        }
+        let len = end - start;
+        if len < best_len {
+            best_len = len;
+            best_start = start;
+        }
+    }
+    if best_len >= TAU - tol {
+        None
+    } else {
+        Some((best_start.rem_euclid(TAU), best_start + best_len))
+    }
+}
+
+fn collect_face_vertex_loops(shell: &Shell, face_handle: FaceHandle) -> Vec<Vec<usize>> {
+    let mut visited = HashSet::new();
+    let mut loops = Vec::new();
+    for (idx, half_edge) in shell.half_edges().iter().enumerate() {
+        if half_edge.face() != face_handle {
+            continue;
+        }
+        let handle = HalfEdgeHandle(idx);
+        if visited.contains(&handle) {
+            continue;
+        }
+        let mut current = handle;
+        let mut vertices = Vec::new();
+        loop {
+            visited.insert(current);
+            let he = shell.half_edge(current);
+            vertices.push(he.origin().0);
+            current = he.next();
+            if current == handle {
+                break;
+            }
+        }
+        if !vertices.is_empty() {
+            loops.push(vertices);
+        }
+    }
+    loops
+}
+
+fn collect_cylindrical_face_ranges(
+    shell: &Shell,
+    face_handle: FaceHandle,
+    cylinder: &CylindricalSurface,
+    tol: f64,
+) -> Option<Vec<(f64, f64)>> {
+    let loops = collect_face_vertex_loops(shell, face_handle);
+    let mut ranges = Vec::new();
+    for indices in loops.iter() {
+        if let Some(points) = project_loop_to_cylinder(shell, cylinder, indices, tol) {
+            if let Some(range) = minimal_covering_arc(&points, tol) {
+                ranges.push(range);
+            }
+        }
+    }
+    if ranges.is_empty() {
+        None
+    } else {
+        Some(ranges)
+    }
+}
+
+fn collect_conical_face_ranges(
+    shell: &Shell,
+    face_handle: FaceHandle,
+    cone: &ConicalSurface,
+    tol: f64,
+) -> Option<Vec<(f64, f64)>> {
+    let loops = collect_face_vertex_loops(shell, face_handle);
+    let mut ranges = Vec::new();
+    for indices in loops.iter() {
+        if let Some(points) = project_loop_to_cone(shell, cone, indices, tol) {
+            if let Some(range) = minimal_covering_arc(&points, tol) {
+                ranges.push(range);
+            }
+        }
+    }
+    if ranges.is_empty() {
+        None
+    } else {
+        Some(ranges)
+    }
+}
+
 fn project_loop(
     shell: &Shell,
     plane: &PlaneSurface,
@@ -1893,13 +2732,18 @@ impl Polyhedron {
     /// 使用另一实体的所有面进行裁剪，返回是否发生裁剪。
     pub fn clip_by_solid(&mut self, solid: &Solid, tol: f64) -> bool {
         let mut clipped = false;
-        for (_, face) in solid.primary_shell().faces() {
+        let shell = solid.primary_shell();
+        for (face_handle, face) in shell.faces() {
             let clipped_face = match face.surface() {
                 FaceSurface::Plane(plane) => self.clip_by_plane(*plane, tol),
                 FaceSurface::Cylindrical(cylinder) => {
-                    self.clip_by_cylindrical_surface(cylinder, 48, tol)
+                    let ranges = collect_cylindrical_face_ranges(shell, face_handle, cylinder, tol);
+                    self.clip_by_cylindrical_surface(cylinder, 48, tol, ranges.as_deref())
                 }
-                FaceSurface::Conical(cone) => self.clip_by_conical_surface(cone, 48, tol),
+                FaceSurface::Conical(cone) => {
+                    let ranges = collect_conical_face_ranges(shell, face_handle, cone, tol);
+                    self.clip_by_conical_surface(cone, 48, tol, ranges.as_deref())
+                }
                 FaceSurface::Bspline(_) => false,
             };
             if clipped_face {
@@ -1982,6 +2826,7 @@ impl Polyhedron {
         cylinder: &CylindricalSurface,
         samples: usize,
         tol: f64,
+        angular_ranges: Option<&[(f64, f64)]>,
     ) -> bool {
         if cylinder.radius() <= tol {
             return false;
@@ -1995,23 +2840,47 @@ impl Polyhedron {
         let center = cylinder.center_line_origin();
         let mut clipped_any = false;
 
-        let step = TAU / samples as f64;
-        for idx in 0..samples {
-            let angle = step * idx as f64;
-            let radial =
-                base_plane.u_axis() * angle.cos() + base_plane.v_axis() * angle.sin();
-            let tangent = axis.cross(radial);
-            if tangent.length_squared() <= 1e-18 {
+        let default_range = [(0.0f64, TAU)];
+        let ranges = match angular_ranges {
+            Some(ranges) if !ranges.is_empty() => ranges,
+            _ => &default_range,
+        };
+
+        for &(raw_start, raw_end) in ranges {
+            let start = raw_start.rem_euclid(TAU);
+            let mut span = raw_end - raw_start;
+            if span <= 0.0 {
+                span += TAU;
+            }
+            if span <= tol {
                 continue;
             }
-            let plane_origin = center + radial * cylinder.radius();
-            if let Some(plane) = PlaneSurface::new(plane_origin, axis, tangent) {
-                if self.clip_by_plane(plane, tol) {
-                    clipped_any = true;
-                    if self.faces.is_empty() {
-                        break;
+            let scaled_samples = ((samples as f64) * (span / TAU)).ceil() as usize;
+            let steps = scaled_samples.max(3);
+            for idx in 0..steps {
+                let t = if steps == 1 {
+                    0.0
+                } else {
+                    idx as f64 / (steps as f64 - 1.0)
+                };
+                let angle = (start + span * t).rem_euclid(TAU);
+                let radial = base_plane.u_axis() * angle.cos() + base_plane.v_axis() * angle.sin();
+                let tangent = axis.cross(radial);
+                if tangent.length_squared() <= 1e-18 {
+                    continue;
+                }
+                let plane_origin = center + radial * cylinder.radius();
+                if let Some(plane) = PlaneSurface::new(plane_origin, axis, tangent) {
+                    if self.clip_by_plane(plane, tol) {
+                        clipped_any = true;
+                        if self.faces.is_empty() {
+                            break;
+                        }
                     }
                 }
+            }
+            if self.faces.is_empty() {
+                break;
             }
         }
 
@@ -2023,6 +2892,7 @@ impl Polyhedron {
         cone: &ConicalSurface,
         samples: usize,
         tol: f64,
+        angular_ranges: Option<&[(f64, f64)]>,
     ) -> bool {
         if samples < 4 {
             return false;
@@ -2041,22 +2911,46 @@ impl Polyhedron {
         let apex = cone.apex();
         let mut clipped_any = false;
 
-        let step = TAU / samples as f64;
-        for idx in 0..samples {
-            let angle = step * idx as f64;
-            let radial =
-                base_plane.u_axis() * angle.cos() + base_plane.v_axis() * angle.sin();
-            let tangent = axis.cross(radial);
-            if tangent.length_squared() <= 1e-18 {
+        let default_range = [(0.0f64, TAU)];
+        let ranges = match angular_ranges {
+            Some(ranges) if !ranges.is_empty() => ranges,
+            _ => &default_range,
+        };
+
+        for &(raw_start, raw_end) in ranges {
+            let start = raw_start.rem_euclid(TAU);
+            let mut span = raw_end - raw_start;
+            if span <= 0.0 {
+                span += TAU;
+            }
+            if span <= tol {
                 continue;
             }
-            if let Some(plane) = PlaneSurface::new(apex, axis, tangent) {
-                if self.clip_by_plane(plane, tol) {
-                    clipped_any = true;
-                    if self.faces.is_empty() {
-                        break;
+            let scaled_samples = ((samples as f64) * (span / TAU)).ceil() as usize;
+            let steps = scaled_samples.max(3);
+            for idx in 0..steps {
+                let t = if steps == 1 {
+                    0.0
+                } else {
+                    idx as f64 / (steps as f64 - 1.0)
+                };
+                let angle = (start + span * t).rem_euclid(TAU);
+                let radial = base_plane.u_axis() * angle.cos() + base_plane.v_axis() * angle.sin();
+                let tangent = axis.cross(radial);
+                if tangent.length_squared() <= 1e-18 {
+                    continue;
+                }
+                if let Some(plane) = PlaneSurface::new(apex, axis, tangent) {
+                    if self.clip_by_plane(plane, tol) {
+                        clipped_any = true;
+                        if self.faces.is_empty() {
+                            break;
+                        }
                     }
                 }
+            }
+            if self.faces.is_empty() {
+                break;
             }
         }
 
@@ -2250,16 +3144,20 @@ pub fn boolean_difference(a: &Solid, b: &Solid, tol: Tolerance) -> Result<Vec<So
     };
 
     // 对b的每个面进行裁剪
-    for (_, face) in b.primary_shell().faces() {
+    let shell_b = b.primary_shell();
+    for (face_handle, face) in shell_b.faces() {
         match face.surface() {
             FaceSurface::Plane(plane) => {
                 poly.clip_by_plane(*plane, tol.distance);
             }
             FaceSurface::Cylindrical(cylinder) => {
-                poly.clip_by_cylindrical_surface(cylinder, 48, tol.distance);
+                let ranges =
+                    collect_cylindrical_face_ranges(shell_b, face_handle, cylinder, tol.distance);
+                poly.clip_by_cylindrical_surface(cylinder, 48, tol.distance, ranges.as_deref());
             }
             FaceSurface::Conical(cone) => {
-                poly.clip_by_conical_surface(cone, 48, tol.distance);
+                let ranges = collect_conical_face_ranges(shell_b, face_handle, cone, tol.distance);
+                poly.clip_by_conical_surface(cone, 48, tol.distance, ranges.as_deref());
             }
             FaceSurface::Bspline(_) => {
                 return Err(KernelError::Topology(
@@ -2287,16 +3185,19 @@ pub fn subtract_polyhedral(a: &Solid, b: &Solid, tol: Tolerance) -> Vec<Solid> {
         None => return Vec::new(),
     };
     let shell_b = b.primary_shell();
-    for (_, face) in shell_b.faces() {
+    for (face_handle, face) in shell_b.faces() {
         match face.surface() {
             FaceSurface::Plane(plane) => {
                 poly.clip_by_plane(*plane, tol.distance);
             }
             FaceSurface::Cylindrical(cylinder) => {
-                poly.clip_by_cylindrical_surface(cylinder, 48, tol.distance);
+                let ranges =
+                    collect_cylindrical_face_ranges(shell_b, face_handle, cylinder, tol.distance);
+                poly.clip_by_cylindrical_surface(cylinder, 48, tol.distance, ranges.as_deref());
             }
             FaceSurface::Conical(cone) => {
-                poly.clip_by_conical_surface(cone, 48, tol.distance);
+                let ranges = collect_conical_face_ranges(shell_b, face_handle, cone, tol.distance);
+                poly.clip_by_conical_surface(cone, 48, tol.distance, ranges.as_deref());
             }
             FaceSurface::Bspline(_) => continue,
         }

@@ -15,8 +15,8 @@ pub mod spatial;
 pub mod tolerance;
 
 pub use boolean::{
-    boolean_difference, boolean_intersection, boolean_operation, boolean_union,
-    intersect_planar_faces, BooleanOperation,
+    boolean_difference, boolean_intersection, boolean_operation, boolean_union, intersect_faces,
+    intersect_faces_loops, intersect_planar_faces, BooleanOperation,
 };
 pub use brep::{
     FaceHandle, FaceLoopResult, FaceSurface, HalfEdgeHandle, Shell, Solid, VertexHandle,
