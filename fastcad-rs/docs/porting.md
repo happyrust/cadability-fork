@@ -78,12 +78,12 @@
    - ✅ 已实现点与切向量查询（`BsplineCurve::point_and_derivative`），便于与 C# `PointDirAtParam` 接口对齐。
    - ✅ 已实现 Hermite 插值（`BsplineCurve::interpolate_with_tangents`），支持在指定点集及切向量约束下生成三次曲线。
    - ✅ 已实现曲线/曲面偏移基础能力：`BsplineCurve::planar_offset` 支持在给定平面内生成偏移曲线，`CylindricalSurface::offset` 与 `ConicalSurface::offset` 可按法向生成旋转曲面偏移，新增 `BsplineSurface::offset` 通过局部法向平移控制网来对齐 C# Nurbs 偏移实现。
-   - ✅ 完成平面壳体增厚：`Shell::thicken_planar` 基于偏移壳体映射与边界桥接生成闭合实体，并配套增厚与开槽回归用例（`tests/fixtures/thickened_plate.json`）。
-   - ⏳ 仍需扩展壳化到圆柱/圆锥/NURBS 面及复杂投影操作。
+   - ✅ 完成壳体增厚：`Shell::thicken_planar` 与通用 `Shell::thicken` 基于偏移壳体映射与边界桥接生成闭合实体，覆盖平面增厚、开槽回归用例（`tests/fixtures/thickened_plate.json`）及与平面实现的对照测试。
+   - ⏳ 下一步扩展壳化到圆柱/圆锥/NURBS 面及复杂投影操作，补充曲面厚壳基线。
 - 2. **可视化增强**：待在 Bevy Viewer 中加载样条面、显示法向/拓扑调试视图，支持交互式对比 C# 结果。
 
 #### 阶段 5 近期优先事项
-1. **曲面偏移与壳化补完**：`BsplineSurface::offset` ✅、`Shell::thicken_planar` ✅（覆盖平面壳体增厚与单元测试），下一步扩展厚壳逻辑至圆柱/圆锥/NURBS 面并串联差集后壳体增厚流程。
+1. **曲面偏移与壳化补完**：`BsplineSurface::offset` ✅、`Shell::thicken_planar`/`Shell::thicken` ✅（平面增厚与通用 API 单测就绪），下一步扩展厚壳逻辑至圆柱/圆锥/NURBS 面并串联差集后壳体增厚流程。
 2. **布尔高阶基准**：扩展 `tests/fixtures`，覆盖圆柱/圆锥混合布尔与多孔模型，形成 Stage 3→5 的回归集。
 3. **Bevy 调试升级**：
    - 在 `fastcad-rs/crates/viewer` 中加载 `brep_rotated_boolean.json`、`brep_hole_boolean.json` 基线，允许按名称着色与显隐切换。

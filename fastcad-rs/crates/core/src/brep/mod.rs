@@ -183,10 +183,9 @@ impl FaceSurface {
     pub fn offset(&self, distance: f64) -> Option<Self> {
         match self {
             FaceSurface::Plane(surface) => Some(FaceSurface::Plane(surface.offset(distance))),
-            FaceSurface::Bspline(surface) => surface
-                .offset(distance)
-                .ok()
-                .map(FaceSurface::Bspline),
+            FaceSurface::Bspline(surface) => {
+                surface.offset(distance).ok().map(FaceSurface::Bspline)
+            }
             FaceSurface::Cylindrical(surface) => {
                 surface.offset(distance).map(FaceSurface::Cylindrical)
             }
@@ -390,6 +389,18 @@ impl Shell {
         plane: PlaneSurface,
     ) -> Result<FaceHandle, KernelError> {
         let face_handle = self.create_face_with_surface(FaceSurface::Plane(plane));
+        let first = self.add_loop_to_face(face_handle, vertices)?;
+        self.faces[face_handle.0].half_edge = first;
+        Ok(face_handle)
+    }
+
+    /// Adds a new face defined by an arbitrary surface and a single outer loop.
+    pub fn add_face_with_surface(
+        &mut self,
+        vertices: &[VertexHandle],
+        surface: FaceSurface,
+    ) -> Result<FaceHandle, KernelError> {
+        let face_handle = self.create_face_with_surface(surface);
         let first = self.add_loop_to_face(face_handle, vertices)?;
         self.faces[face_handle.0].half_edge = first;
         Ok(face_handle)
@@ -965,10 +976,17 @@ impl Shell {
         Some(faces)
     }
 
-    fn offset_planar_shell_with_map(
+    fn offset_shell_with_map(
         &self,
         distance: f64,
-    ) -> Result<(Shell, HashMap<VertexHandle, VertexHandle>), KernelError> {
+    ) -> Result<
+        (
+            Shell,
+            HashMap<VertexHandle, VertexHandle>,
+            HashMap<FaceHandle, FaceOffsetData>,
+        ),
+        KernelError,
+    > {
         if self.vertex_count() == 0 {
             return Err(KernelError::Topology("shell has no vertices"));
         }
@@ -981,7 +999,18 @@ impl Shell {
                 let handle = VertexHandle(index);
                 map.insert(handle, handle);
             }
-            return Ok((self.clone(), map));
+            let mut face_map = HashMap::new();
+            for (face_handle, face) in self.faces() {
+                face_map.insert(
+                    face_handle,
+                    FaceOffsetData {
+                        offset_surface: face.surface().clone(),
+                        normal: Vector3::ZERO,
+                        signed_distance: 0.0,
+                    },
+                );
+            }
+            return Ok((self.clone(), map, face_map));
         }
 
         // 壳体几何中心，用于判定面法向的外向方向。
@@ -993,21 +1022,16 @@ impl Shell {
         let centroid_vec = sum / self.vertex_count() as f64;
         let centroid = Point3::new(centroid_vec.x, centroid_vec.y, centroid_vec.z);
 
-        // 为每个面计算偏移平面与外向法向。
+        // 为每个面计算偏移曲面与外向法向。
         let mut face_data = HashMap::new();
         for (handle, face) in self.faces() {
-            let plane = match face.surface() {
-                FaceSurface::Plane(plane) => *plane,
-                _ => {
-                    return Err(KernelError::Topology(
-                        "offset_planar_shell requires planar faces",
-                    ))
-                }
-            };
             let face_center = self
                 .face_center(handle)
                 .ok_or(KernelError::Topology("face center unavailable"))?;
-            let mut normal = plane.normal();
+            let mut normal = face
+                .surface()
+                .normal_at_point(face_center)
+                .ok_or(KernelError::Numerical("unable to compute face normal"))?;
             let direction = face_center - centroid;
             let orientation = if normal.dot(direction) >= 0.0 {
                 1.0
@@ -1017,24 +1041,25 @@ impl Shell {
             if orientation < 0.0 {
                 normal = -normal;
             }
-            let offset_plane = plane.offset(distance * orientation);
-            let offset_origin = offset_plane.origin();
-            let offset_constant = normal.dot(Vector3::new(
-                offset_origin.x,
-                offset_origin.y,
-                offset_origin.z,
-            ));
+            let signed_distance = distance * orientation;
+            let offset_surface =
+                face.surface()
+                    .offset(signed_distance)
+                    .ok_or(KernelError::Topology(
+                        "offset surface not supported for this face",
+                    ))?;
+
             face_data.insert(
                 handle,
-                PlanarFaceOffsetData {
-                    offset_plane,
+                FaceOffsetData {
+                    offset_surface,
                     normal,
-                    offset_constant,
+                    signed_distance,
                 },
             );
         }
 
-        // 求解每个顶点的偏移位置：相邻偏移平面的交点。
+        // 求解每个顶点的偏移位置：相邻偏移面的支撑平面交点或法线平均。
         let mut vertex_positions = HashMap::new();
         for index in 0..self.vertex_count() {
             let vertex_handle = VertexHandle(index);
@@ -1052,80 +1077,40 @@ impl Shell {
                 ));
             }
 
-            if faces.len() < 3 {
-                let position = self.vertex(vertex_handle).position();
-                let mut accum = Point3::ZERO;
-                for fh in &faces {
-                    let data = face_data.get(fh).unwrap();
-                    let projection = data.offset_plane.project(position).projection;
-                    accum += projection;
-                }
-                let avg = accum / faces.len() as f64;
-                vertex_positions.insert(vertex_handle, avg);
-                continue;
+            let mut ata = Matrix3::from_cols(Vector3::ZERO, Vector3::ZERO, Vector3::ZERO);
+            let mut atb = Vector3::ZERO;
+            let mut offset_points = Vec::new();
+            let original_pos = self.vertex(vertex_handle).position();
+
+            for fh in &faces {
+                let data = face_data.get(fh).unwrap();
+                let normal = data
+                    .offset_surface
+                    .normal_at_point(self.vertex(vertex_handle).position() + data.normal * 0.0)
+                    .unwrap_or(data.normal)
+                    .normalize();
+                let offset_point = original_pos + normal * data.signed_distance;
+                offset_points.push(offset_point);
+
+                let constant =
+                    normal.dot(Vector3::new(offset_point.x, offset_point.y, offset_point.z));
+                ata += Matrix3::from_cols(normal * normal.x, normal * normal.y, normal * normal.z);
+                atb += normal * constant;
             }
 
-            let mut solved_point = None;
-            'outer: for i in 0..faces.len() {
-                for j in (i + 1)..faces.len() {
-                    for k in (j + 1)..faces.len() {
-                        let data_i = face_data.get(&faces[i]).unwrap();
-                        let data_j = face_data.get(&faces[j]).unwrap();
-                        let data_k = face_data.get(&faces[k]).unwrap();
-                        let mat = Matrix3::from_cols(data_i.normal, data_j.normal, data_k.normal);
-                        let det = mat.determinant();
-                        if det.abs() <= 1e-9 {
-                            continue;
-                        }
-                        let inv_t = mat.transpose().inverse();
-                        let rhs = Vector3::new(
-                            data_i.offset_constant,
-                            data_j.offset_constant,
-                            data_k.offset_constant,
-                        );
-                        let solution = inv_t * rhs;
-                        let candidate = Point3::new(solution.x, solution.y, solution.z);
-                        let candidate_vec = Vector3::new(candidate.x, candidate.y, candidate.z);
-                        let valid = faces.iter().all(|fh| {
-                            let data = face_data.get(fh).unwrap();
-                            (data.normal.dot(candidate_vec) - data.offset_constant).abs() <= 1e-6
-                        });
-                        if valid {
-                            solved_point = Some(candidate);
-                            break 'outer;
-                        }
-                    }
-                }
-            }
-            if solved_point.is_none() {
-                let mut ata = Matrix3::from_cols(Vector3::ZERO, Vector3::ZERO, Vector3::ZERO);
-                let mut atb = Vector3::ZERO;
-                for fh in &faces {
-                    let data = face_data.get(fh).unwrap();
-                    let n = data.normal;
-                    ata += Matrix3::from_cols(n * n.x, n * n.y, n * n.z);
-                    atb += n * data.offset_constant;
-                }
-                let det = ata.determinant();
-                if det.abs() <= 1e-9 {
-                    return Err(KernelError::Numerical("offset vertex system is singular"));
-                }
+            let det = ata.determinant();
+            if det.abs() > 1e-9 {
                 let solution = ata.inverse() * atb;
-                let candidate = Point3::new(solution.x, solution.y, solution.z);
-                let candidate_vec = Vector3::new(candidate.x, candidate.y, candidate.z);
-                let valid = faces.iter().all(|fh| {
-                    let data = face_data.get(fh).unwrap();
-                    (data.normal.dot(candidate_vec) - data.offset_constant).abs() <= 1e-5
-                });
-                if !valid {
-                    return Err(KernelError::Numerical("offset vertex system inconsistent"));
+                let point = Point3::new(solution.x, solution.y, solution.z);
+                vertex_positions.insert(vertex_handle, point);
+            } else {
+                let mut avg = Point3::ZERO;
+                for p in offset_points {
+                    avg += p;
                 }
-                solved_point = Some(candidate);
+                avg /= faces.len() as f64;
+                vertex_positions.insert(vertex_handle, avg);
             }
-            let point = solved_point.ok_or(KernelError::Numerical(
-                "unable to solve vertex offset intersection",
-            ))?;
-            vertex_positions.insert(vertex_handle, point);
         }
 
         // 构造新的壳体，并记录顶点映射。
@@ -1136,31 +1121,51 @@ impl Shell {
             vertex_map.insert(*original, new_handle);
         }
 
-        for (handle, _) in self.faces() {
+        for (handle, _face) in self.faces() {
             let data = face_data.get(&handle).unwrap();
-            let loop_half_edges = self.face_loop(handle);
-            let mut vertices = Vec::with_capacity(loop_half_edges.len());
-            for he in loop_half_edges {
-                let original_vertex = self.half_edge(he).origin();
-                let mapped = vertex_map
-                    .get(&original_vertex)
-                    .ok_or(KernelError::Topology(
-                        "missing mapped vertex for offset face",
-                    ))?;
-                vertices.push(*mapped);
+            match &data.offset_surface {
+                FaceSurface::Plane(plane) => {
+                    let loop_half_edges = self.face_loop(handle);
+                    let mut vertices = Vec::with_capacity(loop_half_edges.len());
+                    for he in loop_half_edges {
+                        let original_vertex = self.half_edge(he).origin();
+                        let mapped = vertex_map.get(&original_vertex).copied().ok_or(
+                            KernelError::Topology("missing mapped vertex for planar offset face"),
+                        )?;
+                        vertices.push(mapped);
+                    }
+                    new_shell
+                        .add_face_from_loop(&vertices, *plane)
+                        .map_err(|_| KernelError::Topology("failed to add planar offset face"))?;
+                }
+                other_surface => {
+                    let loop_half_edges = self.face_loop(handle);
+                    let mut vertices = Vec::with_capacity(loop_half_edges.len());
+                    for he in loop_half_edges {
+                        let original_vertex = self.half_edge(he).origin();
+                        let mapped =
+                            vertex_map
+                                .get(&original_vertex)
+                                .ok_or(KernelError::Topology(
+                                    "missing mapped vertex for curved offset face",
+                                ))?;
+                        vertices.push(*mapped);
+                    }
+                    new_shell
+                        .add_face_with_surface(&vertices, other_surface.clone())
+                        .map_err(|_| KernelError::Topology("failed to add curved offset face"))?;
+                }
             }
-            new_shell
-                .add_face_from_loop(&vertices, data.offset_plane)
-                .map_err(|_| KernelError::Topology("failed to add offset face"))?;
         }
 
-        Ok((new_shell, vertex_map))
+        Ok((new_shell, vertex_map, face_data))
     }
 
     /// 简化版壳体偏移：仅支持完全由平面构成且闭合的壳体。
     /// 返回沿外法向偏移 `distance` 后的新壳体。
     pub fn offset_planar_shell(&self, distance: f64) -> Result<Shell, KernelError> {
-        self.offset_planar_shell_with_map(distance).map(|(shell, _)| shell)
+        self.offset_shell_with_map(distance)
+            .map(|(shell, _, _)| shell)
     }
 
     /// 基于内外偏移距离构造厚壳实体（仅支持平面壳体）。
@@ -1194,8 +1199,8 @@ impl Shell {
             std::mem::swap(&mut inner, &mut outer);
         }
 
-        let (outer_shell, outer_map) = self.offset_planar_shell_with_map(outer)?;
-        let (inner_shell, inner_map) = self.offset_planar_shell_with_map(inner)?;
+        let (outer_shell, outer_map, _) = self.offset_shell_with_map(outer)?;
+        let (inner_shell, inner_map, _) = self.offset_shell_with_map(inner)?;
 
         let mut result_shell = Shell::new();
 
@@ -1293,35 +1298,195 @@ impl Shell {
             let start_orig = half_edge.origin();
             let end_orig = self.half_edge(half_edge.next).origin();
 
-            let outer_start = *map_outer_original_to_result
-                .get(&start_orig)
-                .ok_or(KernelError::Topology(
-                    "missing mapped vertex for outer shell connection",
-                ))?;
-            let outer_end = *map_outer_original_to_result
-                .get(&end_orig)
-                .ok_or(KernelError::Topology(
-                    "missing mapped vertex for outer shell connection",
-                ))?;
-            let inner_start = *map_inner_original_to_result
-                .get(&start_orig)
-                .ok_or(KernelError::Topology(
-                    "missing mapped vertex for inner shell connection",
-                ))?;
-            let inner_end = *map_inner_original_to_result
-                .get(&end_orig)
-                .ok_or(KernelError::Topology(
-                    "missing mapped vertex for inner shell connection",
-                ))?;
+            let outer_start =
+                *map_outer_original_to_result
+                    .get(&start_orig)
+                    .ok_or(KernelError::Topology(
+                        "missing mapped vertex for outer shell connection",
+                    ))?;
+            let outer_end =
+                *map_outer_original_to_result
+                    .get(&end_orig)
+                    .ok_or(KernelError::Topology(
+                        "missing mapped vertex for outer shell connection",
+                    ))?;
+            let inner_start =
+                *map_inner_original_to_result
+                    .get(&start_orig)
+                    .ok_or(KernelError::Topology(
+                        "missing mapped vertex for inner shell connection",
+                    ))?;
+            let inner_end =
+                *map_inner_original_to_result
+                    .get(&end_orig)
+                    .ok_or(KernelError::Topology(
+                        "missing mapped vertex for inner shell connection",
+                    ))?;
 
             let p0 = result_shell.vertex_position(outer_start);
             let p1 = result_shell.vertex_position(outer_end);
             let p3 = result_shell.vertex_position(inner_start);
             let u_axis = p1 - p0;
             let v_axis = p3 - p0;
-            let plane = PlaneSurface::new(p0, u_axis, v_axis).ok_or(
-                KernelError::Numerical("unable to construct bridge plane from boundary edge"),
+            let plane = PlaneSurface::new(p0, u_axis, v_axis).ok_or(KernelError::Numerical(
+                "unable to construct bridge plane from boundary edge",
+            ))?;
+            let vertices = [outer_end, outer_start, inner_start, inner_end];
+            result_shell
+                .add_face_from_loop(&vertices, plane)
+                .map_err(|_| KernelError::Topology("failed to add bridge face"))?;
+        }
+
+        Solid::from_shell(result_shell)
+    }
+
+    /// 基于任意可偏移曲面生成厚壳实体。
+    pub fn thicken(&self, inner_distance: f64, outer_distance: f64) -> Result<Solid, KernelError> {
+        if self.face_count() == 0 {
+            return Err(KernelError::Topology("shell requires at least one face"));
+        }
+        if !inner_distance.is_finite() || !outer_distance.is_finite() {
+            return Err(KernelError::Numerical("thickness distances must be finite"));
+        }
+        if (inner_distance - outer_distance).abs() <= f64::EPSILON {
+            return Err(KernelError::Topology(
+                "inner and outer distances must not be identical",
+            ));
+        }
+
+        let mut inner = inner_distance;
+        let mut outer = outer_distance;
+        if inner > outer {
+            std::mem::swap(&mut inner, &mut outer);
+        }
+
+        let (outer_shell, outer_map, _) = self.offset_shell_with_map(outer)?;
+        let (inner_shell, inner_map, _) = self.offset_shell_with_map(inner)?;
+
+        let mut result_shell = Shell::new();
+
+        let mut outer_vertex_to_result = Vec::with_capacity(outer_shell.vertex_count());
+        for vertex in outer_shell.vertices() {
+            let handle = result_shell.add_vertex(vertex.position());
+            outer_vertex_to_result.push(handle);
+        }
+        let mut inner_vertex_to_result = Vec::with_capacity(inner_shell.vertex_count());
+        for vertex in inner_shell.vertices() {
+            let handle = result_shell.add_vertex(vertex.position());
+            inner_vertex_to_result.push(handle);
+        }
+
+        let mut map_outer_original_to_result = HashMap::new();
+        for (orig, mapped) in &outer_map {
+            map_outer_original_to_result.insert(*orig, outer_vertex_to_result[mapped.0]);
+        }
+        let mut map_inner_original_to_result = HashMap::new();
+        for (orig, mapped) in &inner_map {
+            map_inner_original_to_result.insert(*orig, inner_vertex_to_result[mapped.0]);
+        }
+
+        let copy_face = |source_shell: &Shell,
+                         face_handle: FaceHandle,
+                         vertex_lookup: &[VertexHandle],
+                         reverse: bool,
+                         target_shell: &mut Shell|
+         -> Result<(), KernelError> {
+            let start = source_shell.face(face_handle).half_edge();
+            let mut current = start;
+            let mut outline = Vec::new();
+            loop {
+                let he = source_shell.half_edge(current);
+                outline.push(vertex_lookup[he.origin().0]);
+                current = source_shell.half_edge(current).next();
+                if current == start {
+                    break;
+                }
+            }
+            if reverse {
+                outline.reverse();
+            }
+
+            match source_shell.face(face_handle).surface() {
+                FaceSurface::Plane(plane) => {
+                    target_shell
+                        .add_face_from_loop(&outline, *plane)
+                        .map_err(|_| {
+                            KernelError::Topology("failed to add planar face while thickening")
+                        })?;
+                    Ok(())
+                }
+                other_surface => {
+                    target_shell
+                        .add_face_with_surface(&outline, other_surface.clone())
+                        .map_err(|_| {
+                            KernelError::Topology("failed to add curved face while thickening")
+                        })?;
+                    Ok(())
+                }
+            }
+        };
+
+        for (face_handle, _) in outer_shell.faces() {
+            copy_face(
+                &outer_shell,
+                face_handle,
+                &outer_vertex_to_result,
+                false,
+                &mut result_shell,
             )?;
+        }
+
+        for (face_handle, _) in inner_shell.faces() {
+            copy_face(
+                &inner_shell,
+                face_handle,
+                &inner_vertex_to_result,
+                true,
+                &mut result_shell,
+            )?;
+        }
+
+        // 为原壳体的开边生成连接面。
+        for half_edge in &self.half_edges {
+            if half_edge.twin.is_some() {
+                continue;
+            }
+            let start_orig = half_edge.origin();
+            let end_orig = self.half_edge(half_edge.next).origin();
+
+            let outer_start =
+                *map_outer_original_to_result
+                    .get(&start_orig)
+                    .ok_or(KernelError::Topology(
+                        "missing mapped vertex for outer shell connection",
+                    ))?;
+            let outer_end =
+                *map_outer_original_to_result
+                    .get(&end_orig)
+                    .ok_or(KernelError::Topology(
+                        "missing mapped vertex for outer shell connection",
+                    ))?;
+            let inner_start =
+                *map_inner_original_to_result
+                    .get(&start_orig)
+                    .ok_or(KernelError::Topology(
+                        "missing mapped vertex for inner shell connection",
+                    ))?;
+            let inner_end =
+                *map_inner_original_to_result
+                    .get(&end_orig)
+                    .ok_or(KernelError::Topology(
+                        "missing mapped vertex for inner shell connection",
+                    ))?;
+
+            let p0 = result_shell.vertex_position(outer_start);
+            let p1 = result_shell.vertex_position(outer_end);
+            let p3 = result_shell.vertex_position(inner_start);
+            let u_axis = p1 - p0;
+            let v_axis = p3 - p0;
+            let plane = PlaneSurface::new(p0, u_axis, v_axis).ok_or(KernelError::Numerical(
+                "unable to construct bridge plane from boundary edge",
+            ))?;
             let vertices = [outer_end, outer_start, inner_start, inner_end];
             result_shell
                 .add_face_from_loop(&vertices, plane)
@@ -1383,11 +1548,11 @@ pub struct FaceOffsetGeometry {
     pub holes: Vec<Vec<(VertexHandle, Point3)>>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct PlanarFaceOffsetData {
-    offset_plane: PlaneSurface,
+#[derive(Debug, Clone)]
+struct FaceOffsetData {
+    offset_surface: FaceSurface,
     normal: Vector3,
-    offset_constant: f64,
+    signed_distance: f64,
 }
 
 impl Solid {
@@ -1882,10 +2047,7 @@ mod tests {
         assert_eq!(solid.shells().len(), 1);
         let primary = solid.primary_shell();
         assert_eq!(primary.face_count(), 6);
-        assert!(primary
-            .half_edges()
-            .iter()
-            .all(|he| he.twin.is_some()));
+        assert!(primary.half_edges().iter().all(|he| he.twin.is_some()));
 
         let (min, max) = solid.bounding_box();
         assert_abs_diff_eq!(min.x, 0.0, epsilon = 1e-9);
@@ -1919,6 +2081,39 @@ mod tests {
         let (min, max) = solid.bounding_box();
         assert_abs_diff_eq!(min.z, -0.1, epsilon = 1e-9);
         assert_abs_diff_eq!(max.z, 0.1, epsilon = 1e-9);
+    }
+
+    #[test]
+    fn generic_thicken_matches_planar() {
+        let mut shell = Shell::new();
+        let v0 = shell.add_vertex(Point3::new(0.0, 0.0, 0.0));
+        let v1 = shell.add_vertex(Point3::new(1.0, 0.0, 0.0));
+        let v2 = shell.add_vertex(Point3::new(1.0, 1.0, 0.0));
+        let v3 = shell.add_vertex(Point3::new(0.0, 1.0, 0.0));
+        let plane = PlaneSurface::new(Point3::new(0.0, 0.0, 0.0), Vector3::X, Vector3::Y).unwrap();
+        shell
+            .add_face_from_loop(&[v0, v1, v2, v3], plane)
+            .expect("add face");
+
+        let planar = shell.thicken_planar(0.0, 0.2).expect("planar thickening");
+        let generic = shell.thicken(0.0, 0.2).expect("generic thickening");
+
+        assert_eq!(
+            planar.primary_shell().face_count(),
+            generic.primary_shell().face_count()
+        );
+        assert_eq!(
+            planar.primary_shell().vertex_count(),
+            generic.primary_shell().vertex_count()
+        );
+        let (pmin, pmax) = planar.bounding_box();
+        let (gmin, gmax) = generic.bounding_box();
+        assert_abs_diff_eq!(pmin.x, gmin.x, epsilon = 1e-9);
+        assert_abs_diff_eq!(pmin.y, gmin.y, epsilon = 1e-9);
+        assert_abs_diff_eq!(pmin.z, gmin.z, epsilon = 1e-9);
+        assert_abs_diff_eq!(pmax.x, gmax.x, epsilon = 1e-9);
+        assert_abs_diff_eq!(pmax.y, gmax.y, epsilon = 1e-9);
+        assert_abs_diff_eq!(pmax.z, gmax.z, epsilon = 1e-9);
     }
 
     #[test]
