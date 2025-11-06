@@ -31,7 +31,7 @@
 - **三角化与 OBJ 导出**：`mesh::shell_to_trimesh`/`solid_to_trimesh` 提供通用三角网格生成，`solid_to_obj` 输出标准 OBJ，可供基线与可视化共享。
 
 ## 测试与跨语言基线
-- Rust 端：`brep_boolean.rs`、`brep_transforms.rs`、`brep_rotated_boolean.rs`、`brep_hole_boolean.rs`、`boolean_face.rs`、`parametric_geometry.rs`、`general_boolean.rs`、`tolerance_tests.rs`、`point_in_solid.rs`、`export_obj.rs`；其中 `general_boolean.rs` 验证通用布尔运算API（并/交/差）的正确性，`tolerance_tests.rs` 验证容差判定方法的正确性，`point_in_solid.rs` 验证点内测试功能，`export_obj.rs` 校验 OBJ 导出结果，可通过 `cargo test --test export_obj` 单独运行。新增 `planar_shell_thicken_rectangular_plate`、`planar_shell_thicken_symmetric` 单元测试覆盖平面壳体增厚与开口桥接流程。
+- Rust 端：`brep_boolean.rs`、`brep_transforms.rs`、`brep_rotated_boolean.rs`、`brep_hole_boolean.rs`、`boolean_face.rs`、`parametric_geometry.rs`、`general_boolean.rs`、`tolerance_tests.rs`、`point_in_solid.rs`、`export_obj.rs`；其中 `general_boolean.rs` 验证通用布尔运算API（并/交/差）的正确性，`tolerance_tests.rs` 验证容差判定方法的正确性，`point_in_solid.rs` 验证点内测试功能，`export_obj.rs` 校验 OBJ 导出结果，可通过 `cargo test --test export_obj` 单独运行。新增 `planar_shell_thicken_rectangular_plate`、`planar_shell_thicken_symmetric`、`thickened_plate_with_cutouts_matches_fixture` 等测试，覆盖平面壳体增厚、镜像开槽与夹层桥接流程，并将结果写入 `tests/fixtures/thickened_plate.json`。
 - FFI 端：`fastcad-ffi` 单元测试覆盖 OBJ 导入时的纹理坐标与法线索引解析，以及负/越界索引的输入校验，保证 C ABI 使用安全。
 - C# 端：`FastCadBRepTests` 中新增 `BrepTransforms_MatchFixture`、`BrepRotatedIntersection_MatchesFixture`、`BrepHoleDifference_MatchesFixture` 与 `ParametricGeometry_MatchesFixture`（待实现），覆盖平移、旋转、孔洞差集与参数化几何基线。
 - 共享基线：`tests/fixtures/brep_solids.json`、`brep_transforms.json`、`brep_rotated_boolean.json`、`brep_hole_boolean.json`、`parametric_geometry.json`、`axis_box.obj`（OBJ 样例）。
@@ -78,7 +78,7 @@
    - ✅ 已实现点与切向量查询（`BsplineCurve::point_and_derivative`），便于与 C# `PointDirAtParam` 接口对齐。
    - ✅ 已实现 Hermite 插值（`BsplineCurve::interpolate_with_tangents`），支持在指定点集及切向量约束下生成三次曲线。
    - ✅ 已实现曲线/曲面偏移基础能力：`BsplineCurve::planar_offset` 支持在给定平面内生成偏移曲线，`CylindricalSurface::offset` 与 `ConicalSurface::offset` 可按法向生成旋转曲面偏移，新增 `BsplineSurface::offset` 通过局部法向平移控制网来对齐 C# Nurbs 偏移实现。
-   - ✅ 完成平面壳体增厚：`Shell::thicken_planar` 基于偏移壳体映射与边界桥接生成闭合实体，并配套增厚回归用例。
+   - ✅ 完成平面壳体增厚：`Shell::thicken_planar` 基于偏移壳体映射与边界桥接生成闭合实体，并配套增厚与开槽回归用例（`tests/fixtures/thickened_plate.json`）。
    - ⏳ 仍需扩展壳化到圆柱/圆锥/NURBS 面及复杂投影操作。
 - 2. **可视化增强**：待在 Bevy Viewer 中加载样条面、显示法向/拓扑调试视图，支持交互式对比 C# 结果。
 
