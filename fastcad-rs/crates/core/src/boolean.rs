@@ -687,63 +687,27 @@ pub fn intersect_face_loops_classified(
     tol: Tolerance,
 ) -> Option<Vec<FaceIntersectionLoop>> {
     let loops3d = intersect_faces_loops(shell_a, face_a, shell_b, face_b, tol)?;
+    classify_loops_for_face(&loops3d, shell_a, face_a, tol)
+}
+
+/// 同时返回两面的交线环分类结果。
+pub fn intersect_faces_loops_classified(
+    shell_a: &Shell,
+    face_a: FaceHandle,
+    shell_b: &Shell,
+    face_b: FaceHandle,
+    tol: Tolerance,
+) -> Option<(Vec<FaceIntersectionLoop>, Vec<FaceIntersectionLoop>)> {
+    let loops3d = intersect_faces_loops(shell_a, face_a, shell_b, face_b, tol)?;
     if loops3d.is_empty() {
         return None;
     }
-    let surface = shell_a.face(face_a).surface();
-    let mut uv_pairs: Vec<(Vec<Point2>, Vec<Point3>)> = Vec::new();
-    let tol_value = tol.distance;
-    for loop3d in loops3d {
-        if loop3d.len() < 3 {
-            continue;
-        }
-        let mut uv_loop = Vec::with_capacity(loop3d.len());
-        let mut world_loop = Vec::new();
-        for point in loop3d {
-            if let Some(uv) = project_point_to_surface_uv(surface, point, tol_value) {
-                uv_loop.push(uv);
-                world_loop.push(point);
-            }
-        }
-        if uv_loop.len() < 3 {
-            continue;
-        }
-        if (world_loop.first().unwrap() - world_loop.last().unwrap()).length() <= tol_value {
-            world_loop.pop();
-            uv_loop.pop();
-        }
-        uv_pairs.push((uv_loop, world_loop));
-    }
-    if uv_pairs.is_empty() {
-        return None;
-    }
-
-    let uv_only: Vec<Vec<Point2>> = uv_pairs.iter().map(|(uv, _)| uv.clone()).collect();
-    let classified = classify_uv_loops(uv_only, tol_value);
-    if classified.is_empty() {
-        return None;
-    }
-
-    let mut result = Vec::new();
-    for (uv_loop, is_hole) in classified {
-        if let Some((_, world_loop)) = uv_pairs
-            .iter()
-            .find(|(orig_uv, _)| loops_equal(&uv_loop, orig_uv, tol_value))
-        {
-            if world_loop.len() < 3 {
-                continue;
-            }
-            let mut pts = world_loop.clone();
-            if (pts.first().unwrap() - pts.last().unwrap()).length() > tol_value {
-                pts.push(*pts.first().unwrap());
-            }
-            result.push(FaceIntersectionLoop { points: pts, is_hole });
-        }
-    }
-    if result.is_empty() {
+    let loops_a = classify_loops_for_face(&loops3d, shell_a, face_a, tol).unwrap_or_default();
+    let loops_b = classify_loops_for_face(&loops3d, shell_b, face_b, tol).unwrap_or_default();
+    if loops_a.is_empty() && loops_b.is_empty() {
         None
     } else {
-        Some(result)
+        Some((loops_a, loops_b))
     }
 }
 
@@ -1963,6 +1927,70 @@ fn loops_equal(loop_a: &[Point2], loop_b: &[Point2], tol: f64) -> bool {
         }
     }
     true
+}
+
+fn classify_loops_for_face(
+    loops3d: &[Vec<Point3>],
+    shell: &Shell,
+    face: FaceHandle,
+    tol: Tolerance,
+) -> Option<Vec<FaceIntersectionLoop>> {
+    if loops3d.is_empty() {
+        return None;
+    }
+    let surface = shell.face(face).surface();
+    let tol_value = tol.distance;
+    let mut uv_pairs: Vec<(Vec<Point2>, Vec<Point3>)> = Vec::new();
+    for loop3d in loops3d {
+        if loop3d.len() < 3 {
+            continue;
+        }
+        let mut uv_loop = Vec::with_capacity(loop3d.len());
+        let mut world_loop = Vec::new();
+        for point in loop3d {
+            if let Some(uv) = project_point_to_surface_uv(surface, *point, tol_value) {
+                uv_loop.push(uv);
+                world_loop.push(*point);
+            }
+        }
+        if uv_loop.len() < 3 {
+            continue;
+        }
+        if (world_loop.first().unwrap() - world_loop.last().unwrap()).length() <= tol_value {
+            world_loop.pop();
+            uv_loop.pop();
+        }
+        uv_pairs.push((uv_loop, world_loop));
+    }
+    if uv_pairs.is_empty() {
+        return None;
+    }
+
+    let classified = classify_uv_loops(uv_pairs.iter().map(|(uv, _)| uv.clone()).collect(), tol_value);
+    if classified.is_empty() {
+        return None;
+    }
+    let mut result = Vec::new();
+    for (uv_loop, is_hole) in classified {
+        if let Some((_, world_loop)) = uv_pairs
+            .iter()
+            .find(|(orig_uv, _)| loops_equal(&uv_loop, orig_uv, tol_value))
+        {
+            if world_loop.len() < 3 {
+                continue;
+            }
+            let mut pts = world_loop.clone();
+            if (pts.first().unwrap() - pts.last().unwrap()).length() > tol_value {
+                pts.push(*pts.first().unwrap());
+            }
+            result.push(FaceIntersectionLoop { points: pts, is_hole });
+        }
+    }
+    if result.is_empty() {
+        None
+    } else {
+        Some(result)
+    }
 }
 
 fn intersect_line_segment(
