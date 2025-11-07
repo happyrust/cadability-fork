@@ -4,7 +4,8 @@ use crate::{
     brep::{FaceHandle, FaceSurface, HalfEdgeHandle, Shell, Solid, VertexHandle},
     error::KernelError,
     geometry::{
-        conical::ConicalSurface, cylindrical::CylindricalSurface, line::Line, plane::PlaneSurface,
+        bspline::BsplineSurface, conical::ConicalSurface, cylindrical::CylindricalSurface,
+        line::Line, plane::PlaneSurface,
     },
     math::{normalize_or_zero, Point2, Point3, Vector3},
     tolerance::Tolerance,
@@ -1907,12 +1908,17 @@ fn segments_to_loops(segments: &[(Point3, Point3)], tol: f64) -> Vec<Vec<Point3>
     loops
 }
 
-fn project_point_to_surface_uv(surface: &FaceSurface, point: Point3, tol: f64) -> Option<Point2> {
+fn project_point_to_surface_uv(
+    surface: &FaceSurface,
+    point: Point3,
+    tol: f64,
+    hint: Option<Point2>,
+) -> Option<Point2> {
     match surface {
         FaceSurface::Plane(plane) => Some(plane.to_local(point)),
         FaceSurface::Cylindrical(cylinder) => project_point_to_cylinder(cylinder, point, tol),
         FaceSurface::Conical(cone) => project_point_to_cone(cone, point, tol),
-        _ => None,
+        FaceSurface::Bspline(surface) => project_point_to_bspline(surface, point, tol, hint),
     }
 }
 
@@ -1947,9 +1953,13 @@ fn classify_loops_for_face(
         }
         let mut uv_loop = Vec::with_capacity(loop3d.len());
         let mut world_loop = Vec::new();
+        let mut prev_hint = None;
         for point in loop3d {
-            if let Some(uv) = project_point_to_surface_uv(surface, *point, tol_value) {
-                uv_loop.push(uv);
+            let uv = project_point_to_surface_uv(surface, *point, tol_value, prev_hint)
+                .or_else(|| project_point_to_surface_uv(surface, *point, tol_value, None));
+            if let Some(uv_val) = uv {
+                prev_hint = Some(uv_val);
+                uv_loop.push(uv_val);
                 world_loop.push(*point);
             }
         }
@@ -1991,6 +2001,95 @@ fn classify_loops_for_face(
     } else {
         Some(result)
     }
+}
+
+fn project_point_to_bspline(
+    surface: &BsplineSurface,
+    point: Point3,
+    tol: f64,
+    hint: Option<Point2>,
+) -> Option<Point2> {
+    let u_range = surface.u_range();
+    let v_range = surface.v_range();
+    if let Some(guess) = hint {
+        if let Some(uv) = newton_project_parametric(surface, point, guess, tol, 12) {
+            return Some(uv);
+        }
+    }
+    let mid_guess = Point2::new(
+        (u_range.min + u_range.max) * 0.5,
+        (v_range.min + v_range.max) * 0.5,
+    );
+    if let Some(uv) = newton_project_parametric(surface, point, mid_guess, tol, 20) {
+        return Some(uv);
+    }
+    let samples = 5;
+    let mut best: Option<(f64, Point2)> = None;
+    for i in 0..=samples {
+        let u = u_range.min + (u_range.max - u_range.min) * (i as f64 / samples as f64);
+        for j in 0..=samples {
+            let v = v_range.min + (v_range.max - v_range.min) * (j as f64 / samples as f64);
+            let uv = Point2::new(u, v);
+            let eval = surface.evaluate(uv);
+            let dist = (eval - point).length_squared();
+            if dist.is_finite() {
+                if let Some((best_dist, _)) = &best {
+                    if dist < *best_dist {
+                        best = Some((dist, uv));
+                    }
+                } else {
+                    best = Some((dist, uv));
+                }
+            }
+        }
+    }
+    if let Some((_, guess)) = best {
+        newton_project_parametric(surface, point, guess, tol, 25)
+    } else {
+        None
+    }
+}
+
+fn newton_project_parametric(
+    surface: &dyn ParametricSurface,
+    point: Point3,
+    mut uv: Point2,
+    tol: f64,
+    max_iter: usize,
+) -> Option<Point2> {
+    let tol_sq = tol * tol;
+    let u_range = surface.u_range();
+    let v_range = surface.v_range();
+    for _ in 0..max_iter {
+        let s = surface.evaluate(uv);
+        let residual = s - point;
+        if residual.length_squared() <= tol_sq {
+            return Some(uv);
+        }
+        let derivs = surface.derivatives(uv);
+        let du = derivs.du;
+        let dv = derivs.dv;
+        let a11 = du.dot(du);
+        let a12 = du.dot(dv);
+        let a22 = dv.dot(dv);
+        let det = a11 * a22 - a12 * a12;
+        if det.abs() <= 1e-18 {
+            return None;
+        }
+        let b1 = du.dot(residual);
+        let b2 = dv.dot(residual);
+        let delta_u = (a12 * b2 - a22 * b1) / det;
+        let delta_v = (a12 * b1 - a11 * b2) / det;
+        if !delta_u.is_finite() || !delta_v.is_finite() {
+            return None;
+        }
+        uv.x = (uv.x - delta_u).clamp(u_range.min, u_range.max);
+        uv.y = (uv.y - delta_v).clamp(v_range.min, v_range.max);
+        if delta_u.abs() <= tol && delta_v.abs() <= tol {
+            return Some(uv);
+        }
+    }
+    None
 }
 
 fn intersect_line_segment(
