@@ -2493,6 +2493,77 @@ impl FaceProjection {
         }
         world_loops
     }
+
+    /// 综合裁剪流程：返回裁剪后 3D 环集合。
+    pub fn clipped_world_loops(
+        &self,
+        loops3d: &[FaceIntersectionLoop],
+        mode: FaceClipMode,
+        tol: f64,
+    ) -> Option<Vec<(Vec<Point3>, bool)>> {
+        let clipped = self.clip_with_intersections(loops3d, mode, tol)?;
+        let world = self.build_world_loops(&clipped);
+        if world.is_empty() {
+            None
+        } else {
+            Some(world)
+        }
+    }
+}
+
+/// 根据世界坐标环在壳体上重建平面面片，返回新建的面句柄集合。
+pub fn create_plane_faces_from_loops(
+    shell: &mut Shell,
+    plane: PlaneSurface,
+    loops: &[(Vec<Point3>, bool)],
+    tol: f64,
+) -> Result<Vec<FaceHandle>, KernelError> {
+    let mut faces = Vec::new();
+    let mut current_outer: Option<Vec<VertexHandle>> = None;
+    let mut current_holes: Vec<Vec<VertexHandle>> = Vec::new();
+    let mut vertex_handles: Vec<(Point3, VertexHandle)> = Vec::new();
+
+    let mut get_handle = |pt: Point3, shell: &mut Shell| {
+        for (existing_pt, handle) in &vertex_handles {
+            if (*existing_pt - pt).length_squared() <= tol * tol {
+                return *handle;
+            }
+        }
+        let handle = shell.add_vertex(pt);
+        vertex_handles.push((pt, handle));
+        handle
+    };
+
+    for (points, is_hole) in loops {
+        if points.len() < 4 {
+            continue;
+        }
+        let mut handles = Vec::new();
+        for pt in points.iter().take(points.len() - 1) {
+            let handle = get_handle(*pt, shell);
+            handles.push(handle);
+        }
+        if handles.len() < 3 {
+            continue;
+        }
+        if *is_hole {
+            current_holes.push(handles);
+        } else {
+            if let Some(outer) = current_outer.take() {
+                let face = shell.add_face_with_loops(&outer, &current_holes, plane)?;
+                faces.push(face);
+                current_holes = Vec::new();
+            }
+            current_outer = Some(handles);
+        }
+    }
+
+    if let Some(outer) = current_outer.take() {
+        let face = shell.add_face_with_loops(&outer, &current_holes, plane)?;
+        faces.push(face);
+    }
+
+    Ok(faces)
 }
 
 /// 根据线段集合重建闭合环。

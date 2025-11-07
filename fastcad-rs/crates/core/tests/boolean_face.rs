@@ -1,6 +1,7 @@
 use fastcad_core::{
     boolean::{
-        build_loops_from_segments, intersect_face_loops_classified, intersect_faces,
+        build_loops_from_segments, create_plane_faces_from_loops,
+        face_projection_with_intersections, intersect_face_loops_classified, intersect_faces,
         intersect_faces_detail, intersect_faces_loops, intersect_faces_loops_classified,
         intersect_line_with_face, FaceClipMode, FaceProjection,
     },
@@ -314,12 +315,72 @@ fn face_projection_accepts_intersection_loops() {
     projection.add_intersection_loops(&loops_on_plane, tol.distance);
     assert_eq!(projection.loops.len(), before + loops_on_plane.len());
 
-    let clipped = projection
-        .clip_with_intersections(&loops_on_plane, FaceClipMode::Merge, tol.distance)
+    let world = projection
+        .clipped_world_loops(&loops_on_plane, FaceClipMode::Merge, tol.distance)
         .expect("clipped loops");
-    let world = projection.build_world_loops(&clipped);
     assert!(!world.is_empty());
     assert!(world[0].0.len() >= 3);
+}
+
+#[test]
+fn face_projection_replace_mode() {
+    let tol = Tolerance::default();
+    let (plane_shell, plane_face) = build_plane_cap_face();
+    let projection = FaceProjection::from_face(&plane_shell, plane_face, tol).expect("projection");
+    let (cyl_shell, cyl_face, _) = build_cylindrical_patch_shell();
+    let loops_on_plane = intersect_face_loops_classified(
+        &plane_shell,
+        plane_face,
+        &cyl_shell,
+        cyl_face,
+        tol,
+    )
+    .expect("loops on plane");
+    let world = projection
+        .clipped_world_loops(
+            &loops_on_plane,
+            FaceClipMode::ReplaceWithIntersections,
+            tol.distance,
+        )
+        .expect("replace loops");
+    assert_eq!(world.len(), loops_on_plane.len());
+}
+
+#[test]
+fn create_plane_face_from_clipped_loops() {
+    let tol = Tolerance::default();
+    let (plane_shell, plane_face) = build_plane_cap_face();
+    let projection = FaceProjection::from_face(&plane_shell, plane_face, tol).expect("projection");
+    let (cyl_shell, cyl_face, _) = build_cylindrical_patch_shell();
+    let loops_on_plane = intersect_face_loops_classified(
+        &plane_shell,
+        plane_face,
+        &cyl_shell,
+        cyl_face,
+        tol,
+    )
+    .expect("loops on plane");
+    let detail_projection = face_projection_with_intersections(
+        &plane_shell,
+        plane_face,
+        &loops_on_plane,
+        tol,
+    )
+    .expect("detail projection");
+    let world_loops = detail_projection
+        .clipped_world_loops(&loops_on_plane, FaceClipMode::Merge, tol.distance)
+        .expect("world loops");
+
+    let mut shell = Shell::new();
+    let faces = create_plane_faces_from_loops(
+        &mut shell,
+        projection.surface.plane().expect("plane"),
+        &world_loops,
+        tol.distance,
+    )
+    .expect("created faces");
+    assert!(!faces.is_empty());
+    assert!(shell.face_count() >= faces.len());
 }
 
 fn build_cylindrical_patch_shell() -> (Shell, FaceHandle, CylindricalSurface) {
