@@ -2041,6 +2041,45 @@ fn classify_loops_for_face(
     }
 }
 
+fn convert_intersection_loops_to_uv(
+    surface: &FaceSurface,
+    loops3d: &[FaceIntersectionLoop],
+    tol: f64,
+) -> Vec<FaceLoop2D> {
+    let mut result = Vec::new();
+    for loop3d in loops3d {
+        if loop3d.points.len() < 3 {
+            continue;
+        }
+        let mut uv_loop = Vec::with_capacity(loop3d.points.len());
+        let mut hint = None;
+        for point in &loop3d.points {
+            let uv = project_point_to_surface_uv(surface, *point, tol, hint)
+                .or_else(|| project_point_to_surface_uv(surface, *point, tol, None));
+            if let Some(uv_val) = uv {
+                hint = Some(uv_val);
+                uv_loop.push(uv_val);
+            }
+        }
+        if uv_loop.len() < 3 {
+            continue;
+        }
+        if (uv_loop.first().unwrap() - uv_loop.last().unwrap()).length() <= tol {
+            uv_loop.pop();
+        }
+        dedup_uv_loop(&mut uv_loop, tol);
+        simplify_collinear(&mut uv_loop, tol);
+        if uv_loop.len() < 3 {
+            continue;
+        }
+        result.push(FaceLoop2D {
+            points: uv_loop,
+            is_hole: loop3d.is_hole,
+        });
+    }
+    result
+}
+
 fn project_point_to_bspline(
     surface: &BsplineSurface,
     point: Point3,
@@ -2257,6 +2296,17 @@ pub struct FaceIntersectionLoop {
     pub is_hole: bool,
 }
 
+/// 面裁剪模式，决定交线环如何影响原面区域。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaceClipMode {
+    /// 保留原始面，忽略交线。
+    KeepOriginal,
+    /// 使用交线结果完全替换原面。
+    ReplaceWithIntersections,
+    /// 合并原面与交线结果（默认）。
+    Merge,
+}
+
 /// 面面交线详尽信息，包括交线段与两个面上的环分类。
 #[derive(Debug, Clone)]
 pub struct FaceIntersectionDetail {
@@ -2387,44 +2437,29 @@ impl FaceProjection {
 
     /// 将交线环（3D 点序列）映射为当前面参数域并附加到内部 loops 列表。
     pub fn add_intersection_loops(&mut self, loops3d: &[FaceIntersectionLoop], tol: f64) {
-        for loop3d in loops3d {
-            if loop3d.points.len() < 3 {
-                continue;
-            }
-            let mut uv_loop = Vec::with_capacity(loop3d.points.len());
-            let mut hint = None;
-            for point in &loop3d.points {
-                let uv = project_point_to_surface_uv(&self.surface, *point, tol, hint)
-                    .or_else(|| project_point_to_surface_uv(&self.surface, *point, tol, None));
-                if let Some(uv_val) = uv {
-                    hint = Some(uv_val);
-                    uv_loop.push(uv_val);
-                }
-            }
-            if uv_loop.len() < 3 {
-                continue;
-            }
-            if (uv_loop.first().unwrap() - uv_loop.last().unwrap()).length() <= tol {
-                uv_loop.pop();
-            }
-            dedup_uv_loop(&mut uv_loop, tol);
-            simplify_collinear(&mut uv_loop, tol);
-            if uv_loop.len() < 3 {
-                continue;
-            }
-            self.loops.push(FaceLoop2D {
-                points: uv_loop,
-                is_hole: loop3d.is_hole,
-            });
-        }
+        let uv_loops = convert_intersection_loops_to_uv(&self.surface, loops3d, tol);
+        self.loops.extend(uv_loops);
     }
 
     /// 根据交线环裁剪当前面并返回新的 UV 环集合。
     pub fn clip_with_intersections(
         &self,
         loops3d: &[FaceIntersectionLoop],
+        mode: FaceClipMode,
         tol: f64,
     ) -> Option<Vec<FaceLoop2D>> {
+        match mode {
+            FaceClipMode::KeepOriginal => return Some(self.loops.clone()),
+            FaceClipMode::ReplaceWithIntersections => {
+                let uv_loops = convert_intersection_loops_to_uv(&self.surface, loops3d, tol);
+                return if uv_loops.is_empty() {
+                    None
+                } else {
+                    Some(uv_loops)
+                };
+            }
+            FaceClipMode::Merge => {}
+        }
         if loops3d.is_empty() {
             return Some(self.loops.clone());
         }

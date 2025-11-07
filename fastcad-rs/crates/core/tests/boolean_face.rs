@@ -2,7 +2,7 @@ use fastcad_core::{
     boolean::{
         build_loops_from_segments, intersect_face_loops_classified, intersect_faces,
         intersect_faces_detail, intersect_faces_loops, intersect_faces_loops_classified,
-        intersect_line_with_face, FaceProjection,
+        intersect_line_with_face, FaceClipMode, FaceProjection,
     },
     geometry::{
         conical::ConicalSurface,
@@ -315,7 +315,7 @@ fn face_projection_accepts_intersection_loops() {
     assert_eq!(projection.loops.len(), before + loops_on_plane.len());
 
     let clipped = projection
-        .clip_with_intersections(&loops_on_plane, tol.distance)
+        .clip_with_intersections(&loops_on_plane, FaceClipMode::Merge, tol.distance)
         .expect("clipped loops");
     let world = projection.build_world_loops(&clipped);
     assert!(!world.is_empty());
