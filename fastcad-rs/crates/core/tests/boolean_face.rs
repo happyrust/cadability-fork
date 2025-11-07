@@ -313,6 +313,13 @@ fn face_projection_accepts_intersection_loops() {
     let before = projection.loops.len();
     projection.add_intersection_loops(&loops_on_plane, tol.distance);
     assert_eq!(projection.loops.len(), before + loops_on_plane.len());
+
+    let clipped = projection
+        .clip_with_intersections(&loops_on_plane, tol.distance)
+        .expect("clipped loops");
+    let world = projection.build_world_loops(&clipped);
+    assert!(!world.is_empty());
+    assert!(world[0].0.len() >= 3);
 }
 
 fn build_cylindrical_patch_shell() -> (Shell, FaceHandle, CylindricalSurface) {

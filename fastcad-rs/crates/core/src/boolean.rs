@@ -2418,6 +2418,46 @@ impl FaceProjection {
             });
         }
     }
+
+    /// 根据交线环裁剪当前面并返回新的 UV 环集合。
+    pub fn clip_with_intersections(
+        &self,
+        loops3d: &[FaceIntersectionLoop],
+        tol: f64,
+    ) -> Option<Vec<FaceLoop2D>> {
+        if loops3d.is_empty() {
+            return Some(self.loops.clone());
+        }
+        let mut projection = self.clone();
+        projection.add_intersection_loops(loops3d, tol);
+        let classified = classify_uv_loops(
+            projection.loops.iter().map(|l| l.points.clone()).collect(),
+            tol,
+        );
+        if classified.is_empty() {
+            return None;
+        }
+        let mut result = Vec::new();
+        for (points, is_hole) in classified {
+            result.push(FaceLoop2D { points, is_hole });
+        }
+        Some(result)
+    }
+
+    /// 将 UV 环转换为 3D 外轮廓/孔洞点序列。
+    pub fn build_world_loops(&self, loops: &[FaceLoop2D]) -> Vec<(Vec<Point3>, bool)> {
+        let mut world_loops = Vec::with_capacity(loops.len());
+        for l in loops {
+            let mut pts = self.to_world_loop(&l.points);
+            if pts.len() >= 3 {
+                if (pts.first().unwrap() - pts.last().unwrap()).length() > 1e-9 {
+                    pts.push(*pts.first().unwrap());
+                }
+                world_loops.push((pts, l.is_hole));
+            }
+        }
+        world_loops
+    }
 }
 
 /// 根据线段集合重建闭合环。
