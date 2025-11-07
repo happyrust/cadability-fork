@@ -712,6 +712,28 @@ pub fn intersect_faces_loops_classified(
     }
 }
 
+/// 返回交线段及两面环分类的完整结果。
+pub fn intersect_faces_detail(
+    shell_a: &Shell,
+    face_a: FaceHandle,
+    shell_b: &Shell,
+    face_b: FaceHandle,
+    tol: Tolerance,
+) -> Option<FaceIntersectionDetail> {
+    let segments = intersect_faces_segments(shell_a, face_a, shell_b, face_b, tol);
+    if segments.is_empty() {
+        return None;
+    }
+    let loops3d = segments_to_loops(&segments, tol.distance);
+    let loops_on_face_a = classify_loops_for_face(&loops3d, shell_a, face_a, tol).unwrap_or_default();
+    let loops_on_face_b = classify_loops_for_face(&loops3d, shell_b, face_b, tol).unwrap_or_default();
+    Some(FaceIntersectionDetail {
+        segments,
+        loops_on_face_a,
+        loops_on_face_b,
+    })
+}
+
 fn intersect_faces_segments(
     shell_a: &Shell,
     face_a: FaceHandle,
@@ -2009,10 +2031,20 @@ fn project_point_to_bspline(
     tol: f64,
     hint: Option<Point2>,
 ) -> Option<Point2> {
+    project_point_to_param_surface(surface, point, tol, hint, 6)
+}
+
+fn project_point_to_param_surface(
+    surface: &dyn ParametricSurface,
+    point: Point3,
+    tol: f64,
+    hint: Option<Point2>,
+    samples: usize,
+) -> Option<Point2> {
     let u_range = surface.u_range();
     let v_range = surface.v_range();
     if let Some(guess) = hint {
-        if let Some(uv) = newton_project_parametric(surface, point, guess, tol, 12) {
+        if let Some(uv) = newton_project_parametric(surface, point, guess, tol, 16) {
             return Some(uv);
         }
     }
@@ -2023,7 +2055,7 @@ fn project_point_to_bspline(
     if let Some(uv) = newton_project_parametric(surface, point, mid_guess, tol, 20) {
         return Some(uv);
     }
-    let samples = 5;
+    let samples = samples.max(2);
     let mut best: Option<(f64, Point2)> = None;
     for i in 0..=samples {
         let u = u_range.min + (u_range.max - u_range.min) * (i as f64 / samples as f64);
@@ -2032,19 +2064,20 @@ fn project_point_to_bspline(
             let uv = Point2::new(u, v);
             let eval = surface.evaluate(uv);
             let dist = (eval - point).length_squared();
-            if dist.is_finite() {
-                if let Some((best_dist, _)) = &best {
-                    if dist < *best_dist {
-                        best = Some((dist, uv));
-                    }
-                } else {
+            if !dist.is_finite() {
+                continue;
+            }
+            if let Some((best_dist, _)) = &best {
+                if dist < *best_dist {
                     best = Some((dist, uv));
                 }
+            } else {
+                best = Some((dist, uv));
             }
         }
     }
     if let Some((_, guess)) = best {
-        newton_project_parametric(surface, point, guess, tol, 25)
+        newton_project_parametric(surface, point, guess, tol, 30)
     } else {
         None
     }
@@ -2060,10 +2093,12 @@ fn newton_project_parametric(
     let tol_sq = tol * tol;
     let u_range = surface.u_range();
     let v_range = surface.v_range();
+    let mut prev_res_sq = f64::INFINITY;
     for _ in 0..max_iter {
         let s = surface.evaluate(uv);
         let residual = s - point;
-        if residual.length_squared() <= tol_sq {
+        let res_sq = residual.length_squared();
+        if res_sq <= tol_sq {
             return Some(uv);
         }
         let derivs = surface.derivatives(uv);
@@ -2072,6 +2107,9 @@ fn newton_project_parametric(
         let a11 = du.dot(du);
         let a12 = du.dot(dv);
         let a22 = dv.dot(dv);
+        if a11.abs() <= 1e-18 || a22.abs() <= 1e-18 {
+            return None;
+        }
         let det = a11 * a22 - a12 * a12;
         if det.abs() <= 1e-18 {
             return None;
@@ -2083,11 +2121,32 @@ fn newton_project_parametric(
         if !delta_u.is_finite() || !delta_v.is_finite() {
             return None;
         }
-        uv.x = (uv.x - delta_u).clamp(u_range.min, u_range.max);
-        uv.y = (uv.y - delta_v).clamp(v_range.min, v_range.max);
-        if delta_u.abs() <= tol && delta_v.abs() <= tol {
+        let mut scale = 1.0;
+        let mut accepted = None;
+        while scale > 1e-3 {
+            let cand_u = (uv.x - delta_u * scale).clamp(u_range.min, u_range.max);
+            let cand_v = (uv.y - delta_v * scale).clamp(v_range.min, v_range.max);
+            let cand_point = surface.evaluate(Point2::new(cand_u, cand_v));
+            let cand_res_sq = (cand_point - point).length_squared();
+            if cand_res_sq < res_sq || (res_sq - cand_res_sq).abs() <= tol_sq * 1e-6 {
+                accepted = Some((cand_u, cand_v, cand_res_sq));
+                break;
+            }
+            scale *= 0.5;
+        }
+        let (new_u, new_v, new_res_sq) = match accepted {
+            Some(val) => val,
+            None => return None,
+        };
+        uv.x = new_u;
+        uv.y = new_v;
+        if new_res_sq <= tol_sq {
             return Some(uv);
         }
+        if prev_res_sq.is_finite() && (prev_res_sq - new_res_sq).abs() <= tol_sq * 1e-6 {
+            break;
+        }
+        prev_res_sq = new_res_sq;
     }
     None
 }
@@ -2180,6 +2239,17 @@ pub struct FaceIntersectionLoop {
     pub points: Vec<Point3>,
     /// `true` 表示孔洞，`false` 表示外轮廓。
     pub is_hole: bool,
+}
+
+/// 面面交线详尽信息，包括交线段与两个面上的环分类。
+#[derive(Debug, Clone)]
+pub struct FaceIntersectionDetail {
+    /// 3D 交线段集合。
+    pub segments: Vec<(Point3, Point3)>,
+    /// 相对于第一个面的环集合。
+    pub loops_on_face_a: Vec<FaceIntersectionLoop>,
+    /// 相对于第二个面的环集合。
+    pub loops_on_face_b: Vec<FaceIntersectionLoop>,
 }
 
 impl FaceProjection {

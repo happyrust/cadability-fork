@@ -1,8 +1,8 @@
 use fastcad_core::{
     boolean::{
         build_loops_from_segments, intersect_face_loops_classified, intersect_faces,
-        intersect_faces_loops, intersect_faces_loops_classified, intersect_line_with_face,
-        FaceProjection,
+        intersect_faces_detail, intersect_faces_loops, intersect_faces_loops_classified,
+        intersect_line_with_face, FaceProjection,
     },
     geometry::{
         conical::ConicalSurface,
@@ -279,6 +279,18 @@ fn intersect_faces_loops_classified_both() {
     assert_eq!(loops_cyl.len(), 1);
     assert!(!loops_plane[0].is_hole);
     assert!(!loops_cyl[0].is_hole);
+}
+
+#[test]
+fn intersect_faces_detail_contains_loops() {
+    let tol = Tolerance::default();
+    let (cyl_shell, cyl_face, _) = build_cylindrical_patch_shell();
+    let (plane_shell, plane_face) = build_plane_cap_face();
+    let detail = intersect_faces_detail(&plane_shell, plane_face, &cyl_shell, cyl_face, tol)
+        .expect("detailed intersection");
+    assert!(!detail.segments.is_empty());
+    assert_eq!(detail.loops_on_face_a.len(), 1);
+    assert_eq!(detail.loops_on_face_b.len(), 1);
 }
 
 fn build_cylindrical_patch_shell() -> (Shell, FaceHandle, CylindricalSurface) {
