@@ -17,8 +17,8 @@ pub mod tolerance;
 pub use boolean::{
     boolean_difference, boolean_intersection, boolean_operation, boolean_union, intersect_faces,
     intersect_face_loops_classified, intersect_faces_detail, intersect_faces_loops,
-    intersect_faces_loops_classified, intersect_line_with_face, intersect_planar_faces,
-    FaceIntersectionDetail, FaceIntersectionLoop, BooleanOperation,
+    intersect_faces_loops_classified, face_projection_with_intersections, intersect_line_with_face,
+    intersect_planar_faces, FaceIntersectionDetail, FaceIntersectionLoop, BooleanOperation,
 };
 pub use brep::{
     FaceHandle, FaceLoopResult, FaceSurface, HalfEdgeHandle, Shell, Solid, VertexHandle,

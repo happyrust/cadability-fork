@@ -291,6 +291,28 @@ fn intersect_faces_detail_contains_loops() {
     assert!(!detail.segments.is_empty());
     assert_eq!(detail.loops_on_face_a.len(), 1);
     assert_eq!(detail.loops_on_face_b.len(), 1);
+    assert!(detail.projection_face_a.is_some());
+    assert!(detail.projection_face_b.is_some());
+}
+
+#[test]
+fn face_projection_accepts_intersection_loops() {
+    let tol = Tolerance::default();
+    let (plane_shell, plane_face) = build_plane_cap_face();
+    let projection = FaceProjection::from_face(&plane_shell, plane_face, tol).expect("projection");
+    let (cyl_shell, cyl_face, _) = build_cylindrical_patch_shell();
+    let loops_on_plane = intersect_face_loops_classified(
+        &plane_shell,
+        plane_face,
+        &cyl_shell,
+        cyl_face,
+        tol,
+    )
+    .expect("loops on plane");
+    let mut projection = projection;
+    let before = projection.loops.len();
+    projection.add_intersection_loops(&loops_on_plane, tol.distance);
+    assert_eq!(projection.loops.len(), before + loops_on_plane.len());
 }
 
 fn build_cylindrical_patch_shell() -> (Shell, FaceHandle, CylindricalSurface) {

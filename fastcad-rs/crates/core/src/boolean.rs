@@ -727,11 +727,27 @@ pub fn intersect_faces_detail(
     let loops3d = segments_to_loops(&segments, tol.distance);
     let loops_on_face_a = classify_loops_for_face(&loops3d, shell_a, face_a, tol).unwrap_or_default();
     let loops_on_face_b = classify_loops_for_face(&loops3d, shell_b, face_b, tol).unwrap_or_default();
+    let projection_face_a = face_projection_with_intersections(shell_a, face_a, &loops_on_face_a, tol);
+    let projection_face_b = face_projection_with_intersections(shell_b, face_b, &loops_on_face_b, tol);
     Some(FaceIntersectionDetail {
         segments,
         loops_on_face_a,
         loops_on_face_b,
+        projection_face_a,
+        projection_face_b,
     })
+}
+
+/// 构建包含交线环的面投影。
+pub fn face_projection_with_intersections(
+    shell: &Shell,
+    face: FaceHandle,
+    loops: &[FaceIntersectionLoop],
+    tol: Tolerance,
+) -> Option<FaceProjection> {
+    let mut projection = FaceProjection::from_face(shell, face, tol)?;
+    projection.add_intersection_loops(loops, tol.distance);
+    Some(projection)
 }
 
 fn intersect_faces_segments(
@@ -2250,6 +2266,10 @@ pub struct FaceIntersectionDetail {
     pub loops_on_face_a: Vec<FaceIntersectionLoop>,
     /// 相对于第二个面的环集合。
     pub loops_on_face_b: Vec<FaceIntersectionLoop>,
+    /// 包含交线环的面投影 (face_a)。
+    pub projection_face_a: Option<FaceProjection>,
+    /// 包含交线环的面投影 (face_b)。
+    pub projection_face_b: Option<FaceProjection>,
 }
 
 impl FaceProjection {
@@ -2363,6 +2383,40 @@ impl FaceProjection {
     /// 将一条 UV 多边形环转换为三维顶点。
     pub fn to_world_loop(&self, loop_points: &[Point2]) -> Vec<Point3> {
         loop_points.iter().map(|uv| self.to_world(*uv)).collect()
+    }
+
+    /// 将交线环（3D 点序列）映射为当前面参数域并附加到内部 loops 列表。
+    pub fn add_intersection_loops(&mut self, loops3d: &[FaceIntersectionLoop], tol: f64) {
+        for loop3d in loops3d {
+            if loop3d.points.len() < 3 {
+                continue;
+            }
+            let mut uv_loop = Vec::with_capacity(loop3d.points.len());
+            let mut hint = None;
+            for point in &loop3d.points {
+                let uv = project_point_to_surface_uv(&self.surface, *point, tol, hint)
+                    .or_else(|| project_point_to_surface_uv(&self.surface, *point, tol, None));
+                if let Some(uv_val) = uv {
+                    hint = Some(uv_val);
+                    uv_loop.push(uv_val);
+                }
+            }
+            if uv_loop.len() < 3 {
+                continue;
+            }
+            if (uv_loop.first().unwrap() - uv_loop.last().unwrap()).length() <= tol {
+                uv_loop.pop();
+            }
+            dedup_uv_loop(&mut uv_loop, tol);
+            simplify_collinear(&mut uv_loop, tol);
+            if uv_loop.len() < 3 {
+                continue;
+            }
+            self.loops.push(FaceLoop2D {
+                points: uv_loop,
+                is_hole: loop3d.is_hole,
+            });
+        }
     }
 }
 
