@@ -1615,7 +1615,12 @@ fn intersect_line_with_cylindrical_face(
             continue;
         }
         if let Some(uv) = project_point_to_cylinder(cylinder, point, tol_value) {
-            if uv_inside_projection(&projection, uv, tol_value) {
+            let inside = uv_inside_projection(&projection, uv, tol_value);
+            println!(
+                "candidate uv {:?}, inside={}, point {:?}",
+                uv, inside, point
+            );
+            if inside {
                 push_unique_point(&mut result, point, tol_value);
             }
         }
@@ -1799,13 +1804,14 @@ fn push_unique_point(points: &mut Vec<Point3>, candidate: Point3, tol: f64) {
 }
 
 fn uv_inside_projection(projection: &FaceProjection, uv: Point2, tol: f64) -> bool {
+    let eval_tol = tol.max(1e-7);
     let angles = [uv.x, uv.x + TAU, uv.x - TAU];
     for angle in angles {
         let test_uv = Point2::new(angle, uv.y);
         let mut inside_outer = false;
         let mut inside_hole = false;
         for loop_data in &projection.loops {
-            if point_in_polygon(&loop_data.points, test_uv, tol) {
+            if point_in_polygon(&loop_data.points, test_uv, eval_tol) {
                 if loop_data.is_hole {
                     inside_hole = true;
                     break;
@@ -2524,12 +2530,12 @@ impl FaceProjection {
     /// 从面生成 UV 投影。
     pub fn from_face(shell: &Shell, face: FaceHandle, tol: Tolerance) -> Option<Self> {
         let face_ref = shell.face(face);
-        let loops = shell.face_loops_indices(face, tol.distance);
-        if loops.outlines.is_empty() {
-            return None;
-        }
         match face_ref.surface() {
             FaceSurface::Plane(plane) => {
+                let loops = shell.face_loops_indices(face, tol.distance);
+                if loops.outlines.is_empty() {
+                    return None;
+                }
                 let plane = *plane;
                 let mut all_loops = Vec::new();
                 for indices in &loops.outlines {
@@ -2555,65 +2561,97 @@ impl FaceProjection {
                 })
             }
             FaceSurface::Bspline(surface) => {
-                // TODO: 需要使用边的参数信息恢复 UV 环，目前尚未接入
                 let _ = surface;
                 None
             }
             FaceSurface::Cylindrical(cylinder) => {
-                // 扩展支持圆柱面的环投影
+                let vertex_loops = collect_face_vertex_loops(shell, face);
+                if vertex_loops.is_empty() {
+                    return None;
+                }
                 let mut all_loops = Vec::new();
-                for indices in &loops.outlines {
+                let mut reference_sign: Option<bool> = None;
+                for indices in vertex_loops {
                     if let Some(points) =
-                        project_loop_to_cylinder(shell, cylinder, indices, tol.distance)
+                        project_loop_to_cylinder(shell, cylinder, &indices, tol.distance)
                     {
+                        let area = polygon_area_2d(&points);
+                        if area.abs() <= tol.distance * tol.distance {
+                            continue;
+                        }
+                        let sign = area.is_sign_positive();
+                        if reference_sign.is_none() {
+                            reference_sign = Some(sign);
+                        }
+                        let mut pts = points;
+                        let is_hole = reference_sign
+                            .map(|ref_sign| sign != ref_sign)
+                            .unwrap_or(false);
+                        if is_hole {
+                            pts.reverse();
+                        }
+                        println!(
+                            "cyl projection loop: area={:?}, is_hole={}, points={:?}",
+                            area, is_hole, pts
+                        );
                         all_loops.push(FaceLoop2D {
-                            points,
-                            is_hole: false,
+                            points: pts,
+                            is_hole,
                         });
                     }
                 }
-                for indices in &loops.holes {
-                    if let Some(mut points) =
-                        project_loop_to_cylinder(shell, cylinder, indices, tol.distance)
-                    {
-                        points.reverse();
-                        all_loops.push(FaceLoop2D {
-                            points,
-                            is_hole: true,
-                        });
-                    }
+                if all_loops.is_empty() {
+                    None
+                } else {
+                    Some(Self {
+                        surface: FaceSurface::Cylindrical(*cylinder),
+                        loops: all_loops,
+                    })
                 }
-                Some(Self {
-                    surface: FaceSurface::Cylindrical(*cylinder),
-                    loops: all_loops,
-                })
             }
             FaceSurface::Conical(cone) => {
-                // 扩展支持圆锥面的环投影
+                let vertex_loops = collect_face_vertex_loops(shell, face);
+                if vertex_loops.is_empty() {
+                    return None;
+                }
                 let mut all_loops = Vec::new();
-                for indices in &loops.outlines {
-                    if let Some(points) = project_loop_to_cone(shell, cone, indices, tol.distance) {
-                        all_loops.push(FaceLoop2D {
-                            points,
-                            is_hole: false,
-                        });
-                    }
-                }
-                for indices in &loops.holes {
-                    if let Some(mut points) =
-                        project_loop_to_cone(shell, cone, indices, tol.distance)
+                let mut reference_sign: Option<bool> = None;
+                for indices in vertex_loops {
+                    if let Some(points) = project_loop_to_cone(shell, cone, &indices, tol.distance)
                     {
-                        points.reverse();
+                        let area = polygon_area_2d(&points);
+                        if area.abs() <= tol.distance * tol.distance {
+                            continue;
+                        }
+                        let sign = area.is_sign_positive();
+                        if reference_sign.is_none() {
+                            reference_sign = Some(sign);
+                        }
+                        let mut pts = points;
+                        let is_hole = reference_sign
+                            .map(|ref_sign| sign != ref_sign)
+                            .unwrap_or(false);
+                        if is_hole {
+                            pts.reverse();
+                        }
+                        println!(
+                            "cone projection loop: area={:?}, is_hole={}, points={:?}",
+                            area, is_hole, pts
+                        );
                         all_loops.push(FaceLoop2D {
-                            points,
-                            is_hole: true,
+                            points: pts,
+                            is_hole,
                         });
                     }
                 }
-                Some(Self {
-                    surface: FaceSurface::Conical(*cone),
-                    loops: all_loops,
-                })
+                if all_loops.is_empty() {
+                    None
+                } else {
+                    Some(Self {
+                        surface: FaceSurface::Conical(*cone),
+                        loops: all_loops,
+                    })
+                }
             }
         }
     }
@@ -3432,6 +3470,10 @@ fn collect_face_vertex_loops(shell: &Shell, face_handle: FaceHandle) -> Vec<Vec<
             }
         }
         if !vertices.is_empty() {
+            println!(
+                "collect_face_vertex_loops: face {:?} loop {:?}",
+                face_handle, vertices
+            );
             loops.push(vertices);
         }
     }
@@ -4015,7 +4057,7 @@ pub fn boolean_union(a: &Solid, b: &Solid, tol: Tolerance) -> Result<Vec<Solid>,
         Some(plane_pairs_ba_slice),
     )?);
 
-    Ok(result)
+    Ok(dedup_solids_by_bbox(result, tol))
 }
 
 /// 通用交集运算。
@@ -4108,6 +4150,28 @@ fn boolean_intersection_with_plane_pairs(
     } else {
         Ok(poly.into_solids(tol))
     }
+}
+
+fn dedup_solids_by_bbox(solids: Vec<Solid>, tol: Tolerance) -> Vec<Solid> {
+    let mut filtered: Vec<Solid> = Vec::new();
+    'outer: for solid in solids {
+        let bbox = solid.bounding_box();
+        for existing in &filtered {
+            if bounding_boxes_close(bbox, existing.bounding_box(), tol.distance) {
+                continue 'outer;
+            }
+        }
+        filtered.push(solid);
+    }
+    filtered
+}
+
+fn bounding_boxes_close(
+    (min_a, max_a): (Point3, Point3),
+    (min_b, max_b): (Point3, Point3),
+    tol: f64,
+) -> bool {
+    (min_a - min_b).length() <= tol * 5.0 && (max_a - max_b).length() <= tol * 5.0
 }
 
 /// 通用差集运算。

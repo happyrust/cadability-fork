@@ -8,9 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- boolean::collect_face_vertex_loops / minimal_covering_arc / collect_{cylindrical,conical}_face_ranges：根据原始曲面环推导角度区间，驱动 `clip_by_cylindrical_surface` / `clip_by_conical_surface` 仅在必要扇区采样裁剪平面，避免厚壳贴片差集被整圈剃除
+- tests/brep_boolean.rs::thickened_cylindrical_difference - 新增实际差集回归，验证厚壳圆柱贴片与轴对齐盒体的布尔差能够保留割面几何与包围盒
+- boolean_face.rs::intersect_faces_returns_single_segment - 断言允许并行线段以任意顺序返回，同时输出调试信息，覆盖新的布尔交线顺序
 - boolean::collect_plane_face_intersections 现允许与圆柱/圆锥等曲面组合使用，并通过新测试覆盖平面剪裁圆柱/圆锥实体的差集与交集结果，确保 plane-split 流程可在复杂曲面场景下产生稳定输出
 - boolean::rebuild_shell_from_splits 现在可以基于交线环重建曲面（圆柱/圆锥）面片，新 helper `create_curved_faces_from_loops` 负责在原曲面上生成新的边界，从而在平面对曲面裁剪时对被裁曲面产生真实的子面
 - general_boolean.rs 新增 plane-split union 差 curved fragment 回归测试，比较 plane-split 结果与 polyhedral union_fragments，确保多碎片合并在曲面场景下保持一致
+- boolean_union 现在会基于包围盒去重（dedup_solids_by_bbox），避免 plane-split 组合差集/交集时产生重复碎片
 - .github/workflows/fastcad-rs.yml - 基于 GitHub Actions 的 nightly CI，执行 `cargo fmt` 与 `cargo test`
 - docs/dotnet_integration_contract.md - 定义 Rust ↔ .NET 的 FFI 契约草案
 - FastCAD.RustBridge (.NET) - 新增 `IRustKernel`/`RustSolidHandle` 包装，封装 FFI 的版本查询、AABB 构造、布尔运算与点内测试
@@ -40,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - boolean_difference / subtract_polyhedral 现支持圆柱与圆锥曲面的裁剪（扇形平面近似），未支持的 B-Spline 曲面会返回明确拓扑错误
 
 ### Changed
+- boolean_face 交线测试允许对调端点顺序，减少因排序策略变动导致的误报
 - 清理 fastcad-core 中未使用变量与导入，确保 `cargo test` 无警告
 - fastcad-core 布尔运算封装支持 FFI 循环复用，配合句柄池合并多壳体结果
 - 重构 intersect_axis_aligned_box_bounds() 为共享工具函数
