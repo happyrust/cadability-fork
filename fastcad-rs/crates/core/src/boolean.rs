@@ -725,10 +725,14 @@ pub fn intersect_faces_detail(
         return None;
     }
     let loops3d = segments_to_loops(&segments, tol.distance);
-    let loops_on_face_a = classify_loops_for_face(&loops3d, shell_a, face_a, tol).unwrap_or_default();
-    let loops_on_face_b = classify_loops_for_face(&loops3d, shell_b, face_b, tol).unwrap_or_default();
-    let projection_face_a = face_projection_with_intersections(shell_a, face_a, &loops_on_face_a, tol);
-    let projection_face_b = face_projection_with_intersections(shell_b, face_b, &loops_on_face_b, tol);
+    let loops_on_face_a =
+        classify_loops_for_face(&loops3d, shell_a, face_a, tol).unwrap_or_default();
+    let loops_on_face_b =
+        classify_loops_for_face(&loops3d, shell_b, face_b, tol).unwrap_or_default();
+    let projection_face_a =
+        face_projection_with_intersections(shell_a, face_a, &loops_on_face_a, tol);
+    let projection_face_b =
+        face_projection_with_intersections(shell_b, face_b, &loops_on_face_b, tol);
     Some(FaceIntersectionDetail {
         segments,
         loops_on_face_a,
@@ -748,6 +752,44 @@ pub fn face_projection_with_intersections(
     let mut projection = FaceProjection::from_face(shell, face, tol)?;
     projection.add_intersection_loops(loops, tol.distance);
     Some(projection)
+}
+
+/// 将平面面片根据交线裁剪并在壳体中生成新面片（不会删除原面）。
+pub fn clip_plane_face_to_shell(
+    shell: &mut Shell,
+    face: FaceHandle,
+    loops: &[FaceIntersectionLoop],
+    mode: FaceClipMode,
+    tol: Tolerance,
+) -> Result<Vec<FaceHandle>, KernelError> {
+    let plane = match shell.face(face).surface() {
+        FaceSurface::Plane(pl) => *pl,
+        _ => {
+            return Err(KernelError::Topology(
+                "clip_plane_face_to_shell currently supports plane faces only",
+            ))
+        }
+    };
+    let projection = face_projection_with_intersections(shell, face, loops, tol)
+        .ok_or(KernelError::Topology("failed to build face projection"))?;
+    let world_loops = projection
+        .clipped_world_loops(loops, mode, tol.distance)
+        .ok_or(KernelError::Topology("no loops after clipping"))?;
+    create_plane_faces_from_loops(shell, plane, &world_loops, tol.distance, None)
+}
+
+/// 将裁剪记录转换为世界坐标环集合。
+pub fn build_world_loops_from_split(
+    shell: &Shell,
+    split: &FaceSplitRecord,
+    mode: FaceClipMode,
+    tol: Tolerance,
+) -> Option<Vec<(Vec<Point3>, bool)>> {
+    let projection = split
+        .projection
+        .clone()
+        .or_else(|| FaceProjection::from_face(shell, split.face, tol))?;
+    projection.clipped_world_loops(&split.loops, mode, tol.distance)
 }
 
 fn intersect_faces_segments(
@@ -773,6 +815,92 @@ fn intersect_faces_segments(
     }
 
     segments_from_points(&points, tol.distance)
+}
+
+fn operation_clip_mode(
+    operation: BooleanOperation,
+    is_face_from_first: bool,
+    _is_plane: bool,
+) -> Option<FaceClipMode> {
+    match operation {
+        BooleanOperation::Union => Some(FaceClipMode::Merge),
+        BooleanOperation::Intersection => Some(FaceClipMode::ReplaceWithIntersections),
+        BooleanOperation::Difference => {
+            if is_face_from_first {
+                Some(FaceClipMode::ReplaceWithIntersections)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// 收集两个壳体之间平面面片的交线细节。
+pub fn collect_plane_face_intersections(
+    shell_a: &Shell,
+    shell_b: &Shell,
+    tol: Tolerance,
+) -> Vec<FaceIntersectionPair> {
+    let mut results = Vec::new();
+    for (face_a_handle, face_a) in shell_a.faces() {
+        if !matches!(face_a.surface(), FaceSurface::Plane(_)) {
+            continue;
+        }
+        for (face_b_handle, _face_b) in shell_b.faces() {
+            if let Some(detail) =
+                intersect_faces_detail(shell_a, face_a_handle, shell_b, face_b_handle, tol)
+            {
+                if !detail.segments.is_empty() {
+                    results.push(FaceIntersectionPair {
+                        face_a: face_a_handle,
+                        face_b: face_b_handle,
+                        detail,
+                    });
+                }
+            }
+        }
+    }
+    results
+}
+
+fn collect_plane_split_requests(
+    plane_pairs: &[FaceIntersectionPair],
+    operation: BooleanOperation,
+    on_first_shell: bool,
+) -> Vec<(FaceSplitRecord, FaceClipMode)> {
+    let mut splits = Vec::new();
+    for pair in plane_pairs {
+        let is_face_from_first = on_first_shell;
+        let face_handle = if on_first_shell {
+            pair.face_a
+        } else {
+            pair.face_b
+        };
+        if let Some(mode) = operation_clip_mode(operation, is_face_from_first, true) {
+            let split = FaceSplitRecord::from_detail(face_handle, &pair.detail, on_first_shell);
+            if !split.loops.is_empty() {
+                splits.push((split, mode));
+            }
+        }
+    }
+    splits
+}
+
+fn rebuild_shell_from_plane_pairs(
+    shell: &Shell,
+    plane_pairs: &[FaceIntersectionPair],
+    operation: BooleanOperation,
+    on_first_shell: bool,
+    tol: Tolerance,
+) -> Result<Option<Shell>, KernelError> {
+    if plane_pairs.is_empty() {
+        return Ok(None);
+    }
+    let split_requests = collect_plane_split_requests(plane_pairs, operation, on_first_shell);
+    if split_requests.is_empty() {
+        return Ok(None);
+    }
+    rebuild_shell_from_splits(shell, &split_requests, tol).map(Some)
 }
 
 /// 两个平面的交线段（仅支持无孔平面）。
@@ -1901,7 +2029,11 @@ fn segments_to_loops(segments: &[(Point3, Point3)], tol: f64) -> Vec<Vec<Point3>
                     continue;
                 }
                 let edge = &edges[candidate];
-                let other_node = if edge.a == current_node { edge.b } else { edge.a };
+                let other_node = if edge.a == current_node {
+                    edge.b
+                } else {
+                    edge.a
+                };
                 if loop_points.len() > 1 {
                     let prev_point = loop_points[loop_points.len() - 2];
                     let current_point = loop_points[loop_points.len() - 1];
@@ -1926,7 +2058,11 @@ fn segments_to_loops(segments: &[(Point3, Point3)], tol: f64) -> Vec<Vec<Point3>
             };
             edges[selected].used = true;
             let edge = edges[selected].clone();
-            let next_node = if edge.a == current_node { edge.b } else { edge.a };
+            let next_node = if edge.a == current_node {
+                edge.b
+            } else {
+                edge.a
+            };
             loop_points.push(nodes[next_node]);
             current_node = next_node;
             if current_node == start_node {
@@ -2014,7 +2150,10 @@ fn classify_loops_for_face(
         return None;
     }
 
-    let classified = classify_uv_loops(uv_pairs.iter().map(|(uv, _)| uv.clone()).collect(), tol_value);
+    let classified = classify_uv_loops(
+        uv_pairs.iter().map(|(uv, _)| uv.clone()).collect(),
+        tol_value,
+    );
     if classified.is_empty() {
         return None;
     }
@@ -2031,7 +2170,10 @@ fn classify_loops_for_face(
             if (pts.first().unwrap() - pts.last().unwrap()).length() > tol_value {
                 pts.push(*pts.first().unwrap());
             }
-            result.push(FaceIntersectionLoop { points: pts, is_hole });
+            result.push(FaceIntersectionLoop {
+                points: pts,
+                is_hole,
+            });
         }
     }
     if result.is_empty() {
@@ -2307,6 +2449,49 @@ pub enum FaceClipMode {
     Merge,
 }
 
+/// 平面面片之间的交线结果。
+#[derive(Debug, Clone)]
+pub struct FaceIntersectionPair {
+    /// `shell_a` 中的面句柄。
+    pub face_a: FaceHandle,
+    /// `shell_b` 中的面句柄。
+    pub face_b: FaceHandle,
+    /// 交线详情（含线段、环及投影）。
+    pub detail: FaceIntersectionDetail,
+}
+
+/// 单个面的裁剪记录。
+#[derive(Debug, Clone)]
+pub struct FaceSplitRecord {
+    /// 原壳体中的面句柄。
+    pub face: FaceHandle,
+    /// 该面上的交线环集合。
+    pub loops: Vec<FaceIntersectionLoop>,
+    /// 可选：带交线环的面投影，可用于生成 UV/3D 环。
+    pub projection: Option<FaceProjection>,
+}
+
+impl FaceSplitRecord {
+    /// 由交线详情构建裁剪记录。
+    pub fn from_detail(face: FaceHandle, detail: &FaceIntersectionDetail, on_first: bool) -> Self {
+        let loops = if on_first {
+            detail.loops_on_face_a.clone()
+        } else {
+            detail.loops_on_face_b.clone()
+        };
+        let projection = if on_first {
+            detail.projection_face_a.clone()
+        } else {
+            detail.projection_face_b.clone()
+        };
+        FaceSplitRecord {
+            face,
+            loops,
+            projection,
+        }
+    }
+}
+
 /// 面面交线详尽信息，包括交线段与两个面上的环分类。
 #[derive(Debug, Clone)]
 pub struct FaceIntersectionDetail {
@@ -2320,6 +2505,19 @@ pub struct FaceIntersectionDetail {
     pub projection_face_a: Option<FaceProjection>,
     /// 包含交线环的面投影 (face_b)。
     pub projection_face_b: Option<FaceProjection>,
+}
+
+impl FaceIntersectionDetail {
+    /// 返回交换两面角色后的交线详情（face_a/b 及相应投影互换）。
+    pub fn swapped(&self) -> Self {
+        FaceIntersectionDetail {
+            segments: self.segments.clone(),
+            loops_on_face_a: self.loops_on_face_b.clone(),
+            loops_on_face_b: self.loops_on_face_a.clone(),
+            projection_face_a: self.projection_face_b.clone(),
+            projection_face_b: self.projection_face_a.clone(),
+        }
+    }
 }
 
 impl FaceProjection {
@@ -2517,11 +2715,14 @@ pub fn create_plane_faces_from_loops(
     plane: PlaneSurface,
     loops: &[(Vec<Point3>, bool)],
     tol: f64,
+    existing_vertices: Option<&[(Point3, VertexHandle)]>,
 ) -> Result<Vec<FaceHandle>, KernelError> {
     let mut faces = Vec::new();
     let mut current_outer: Option<Vec<VertexHandle>> = None;
     let mut current_holes: Vec<Vec<VertexHandle>> = Vec::new();
-    let mut vertex_handles: Vec<(Point3, VertexHandle)> = Vec::new();
+    let mut vertex_handles: Vec<(Point3, VertexHandle)> = existing_vertices
+        .map(|entries| entries.to_vec())
+        .unwrap_or_default();
 
     let mut get_handle = |pt: Point3, shell: &mut Shell| {
         for (existing_pt, handle) in &vertex_handles {
@@ -2564,6 +2765,168 @@ pub fn create_plane_faces_from_loops(
     }
 
     Ok(faces)
+}
+
+fn collect_face_boundary_vertices(
+    shell: &Shell,
+    face: FaceHandle,
+    vertex_map: &[VertexHandle],
+) -> Vec<(Point3, VertexHandle)> {
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for loop_indices in collect_face_vertex_loops(shell, face) {
+        for idx in loop_indices {
+            if seen.insert(idx) {
+                let position = shell.vertices()[idx].position();
+                result.push((position, vertex_map[idx]));
+            }
+        }
+    }
+    result
+}
+
+fn copy_planar_face(
+    src_shell: &Shell,
+    dst_shell: &mut Shell,
+    face_handle: FaceHandle,
+    plane: PlaneSurface,
+    vertex_map: &[VertexHandle],
+    tol: Tolerance,
+) -> Result<(), KernelError> {
+    let loops = src_shell.face_loops_indices(face_handle, tol.distance);
+    if loops.outlines.is_empty() {
+        return Ok(());
+    }
+    let map_loop = |indices: Vec<usize>| -> Vec<VertexHandle> {
+        indices.into_iter().map(|idx| vertex_map[idx]).collect()
+    };
+    let outlines = loops.outlines.into_iter().map(map_loop).collect::<Vec<_>>();
+    let main_outline = match outlines.first() {
+        Some(loop_handles) => loop_handles.clone(),
+        None => return Ok(()),
+    };
+    let holes = loops
+        .holes
+        .into_iter()
+        .map(map_loop)
+        .collect::<Vec<Vec<VertexHandle>>>();
+    dst_shell.add_face_with_loops(&main_outline, &holes, plane)?;
+    Ok(())
+}
+
+fn copy_curved_face(
+    src_shell: &Shell,
+    dst_shell: &mut Shell,
+    face_handle: FaceHandle,
+    surface: &FaceSurface,
+    vertex_map: &[VertexHandle],
+) -> Result<(), KernelError> {
+    let loops = collect_face_vertex_loops(src_shell, face_handle);
+    if loops.is_empty() {
+        return Ok(());
+    }
+    let indices = &loops[0];
+    if indices.len() < 3 {
+        return Ok(());
+    }
+    let mapped = indices
+        .iter()
+        .map(|idx| vertex_map[*idx])
+        .collect::<Vec<VertexHandle>>();
+    dst_shell.add_face_with_surface(&mapped, surface.clone())?;
+    Ok(())
+}
+
+fn rebuild_shell_from_splits(
+    shell: &Shell,
+    splits: &[(FaceSplitRecord, FaceClipMode)],
+    tol: Tolerance,
+) -> Result<Shell, KernelError> {
+    if splits.is_empty() {
+        return Ok(shell.clone());
+    }
+
+    #[derive(Clone)]
+    struct GroupedSplit {
+        record: FaceSplitRecord,
+        mode: FaceClipMode,
+    }
+
+    let mut grouped: HashMap<FaceHandle, GroupedSplit> = HashMap::new();
+    for (record, mode) in splits {
+        if record.loops.is_empty() {
+            continue;
+        }
+        let entry = grouped.entry(record.face).or_insert_with(|| GroupedSplit {
+            record: FaceSplitRecord {
+                face: record.face,
+                loops: Vec::new(),
+                projection: record.projection.clone(),
+            },
+            mode: *mode,
+        });
+        entry.record.loops.extend(record.loops.clone());
+        if entry.record.projection.is_none() {
+            entry.record.projection = record.projection.clone();
+        }
+    }
+
+    if grouped.is_empty() {
+        return Ok(shell.clone());
+    }
+
+    let mut new_shell = Shell::new();
+    let mut vertex_map = Vec::with_capacity(shell.vertex_count());
+    for vertex in shell.vertices() {
+        vertex_map.push(new_shell.add_vertex(vertex.position()));
+    }
+
+    for (face_handle, face) in shell.faces() {
+        if let Some(split) = grouped.get(&face_handle) {
+            let plane = match face.surface() {
+                FaceSurface::Plane(plane) => *plane,
+                _ => continue,
+            };
+            let world_loops = build_world_loops_from_split(shell, &split.record, split.mode, tol)
+                .ok_or(KernelError::Topology("no loops generated for split face"))?;
+            let boundary = collect_face_boundary_vertices(shell, face_handle, &vertex_map);
+            create_plane_faces_from_loops(
+                &mut new_shell,
+                plane,
+                &world_loops,
+                tol.distance,
+                Some(&boundary),
+            )?;
+        } else {
+            match face.surface() {
+                FaceSurface::Plane(plane) => {
+                    copy_planar_face(shell, &mut new_shell, face_handle, *plane, &vertex_map, tol)?
+                }
+                other_surface => copy_curved_face(
+                    shell,
+                    &mut new_shell,
+                    face_handle,
+                    other_surface,
+                    &vertex_map,
+                )?,
+            }
+        }
+    }
+
+    Ok(new_shell)
+}
+
+/// 基于裁剪记录创建新的平面面片并附加到目标壳体。
+pub fn apply_face_split_to_shell(
+    shell: &mut Shell,
+    split: &FaceSplitRecord,
+    mode: FaceClipMode,
+    tol: Tolerance,
+) -> Result<Vec<FaceHandle>, KernelError> {
+    let plane = shell.face(split.face).plane();
+    let world_loops = build_world_loops_from_split(shell, split, mode, tol)
+        .ok_or(KernelError::Topology("no loops after split"))?;
+    create_plane_faces_from_loops(shell, plane, &world_loops, tol.distance, None)
 }
 
 /// 根据线段集合重建闭合环。
@@ -3565,20 +3928,34 @@ pub fn boolean_operation(
 
 /// 通用并集运算。
 pub fn boolean_union(a: &Solid, b: &Solid, tol: Tolerance) -> Result<Vec<Solid>, KernelError> {
-    // 使用多面体方法：a ∪ b = (a \ b) ∪ (b \ a) ∪ (a ∩ b)
+    let shell_a = a.primary_shell();
+    let shell_b = b.primary_shell();
+    let plane_pairs_ab = collect_plane_face_intersections(shell_a, shell_b, tol);
+    let plane_pairs_ba = collect_plane_face_intersections(shell_b, shell_a, tol);
+
+    let plane_pairs_ab_slice = plane_pairs_ab.as_slice();
+    let plane_pairs_ba_slice = plane_pairs_ba.as_slice();
+
     let mut result = Vec::new();
-
-    // a \ b
-    let diff_a = boolean_difference(a, b, tol)?;
-    result.extend(diff_a);
-
-    // b \ a
-    let diff_b = boolean_difference(b, a, tol)?;
-    result.extend(diff_b);
-
-    // a ∩ b
-    let inter = boolean_intersection(a, b, tol)?;
-    result.extend(inter);
+    result.extend(boolean_difference_with_plane_pairs(
+        a,
+        b,
+        tol,
+        Some(plane_pairs_ab_slice),
+    )?);
+    result.extend(boolean_difference_with_plane_pairs(
+        b,
+        a,
+        tol,
+        Some(plane_pairs_ba_slice),
+    )?);
+    result.extend(boolean_intersection_with_plane_pairs(
+        a,
+        b,
+        tol,
+        Some(plane_pairs_ab_slice),
+        Some(plane_pairs_ba_slice),
+    )?);
 
     Ok(result)
 }
@@ -3588,6 +3965,16 @@ pub fn boolean_intersection(
     a: &Solid,
     b: &Solid,
     tol: Tolerance,
+) -> Result<Vec<Solid>, KernelError> {
+    boolean_intersection_with_plane_pairs(a, b, tol, None, None)
+}
+
+fn boolean_intersection_with_plane_pairs(
+    a: &Solid,
+    b: &Solid,
+    tol: Tolerance,
+    plane_pairs_a_opt: Option<&[FaceIntersectionPair]>,
+    plane_pairs_b_opt: Option<&[FaceIntersectionPair]>,
 ) -> Result<Vec<Solid>, KernelError> {
     // 轴对齐盒体快速路径
     if let (Some((a_min, a_max)), Some((b_min, b_max))) = (
@@ -3616,6 +4003,41 @@ pub fn boolean_intersection(
     }
 
     // 使用多面体裁剪方法
+    let shell_a = a.primary_shell();
+    let shell_b = b.primary_shell();
+    let mut plane_pairs_a_storage = Vec::new();
+    let plane_pairs_a: &[FaceIntersectionPair] = if let Some(pairs) = plane_pairs_a_opt {
+        pairs
+    } else {
+        plane_pairs_a_storage = collect_plane_face_intersections(shell_a, shell_b, tol);
+        plane_pairs_a_storage.as_slice()
+    };
+    if let Some(rebuilt) = rebuild_shell_from_plane_pairs(
+        shell_a,
+        plane_pairs_a,
+        BooleanOperation::Intersection,
+        true,
+        tol,
+    )? {
+        return Solid::from_shell(rebuilt).map(|solid| vec![solid]);
+    }
+    let mut plane_pairs_b_storage = Vec::new();
+    let plane_pairs_b: &[FaceIntersectionPair] = if let Some(pairs) = plane_pairs_b_opt {
+        pairs
+    } else {
+        plane_pairs_b_storage = collect_plane_face_intersections(shell_b, shell_a, tol);
+        plane_pairs_b_storage.as_slice()
+    };
+    if let Some(rebuilt) = rebuild_shell_from_plane_pairs(
+        shell_b,
+        plane_pairs_b,
+        BooleanOperation::Intersection,
+        false,
+        tol,
+    )? {
+        return Solid::from_shell(rebuilt).map(|solid| vec![solid]);
+    }
+
     let mut poly = match Polyhedron::from_solid(a, tol) {
         Some(poly) => poly,
         None => return Ok(Vec::new()),
@@ -3632,14 +4054,42 @@ pub fn boolean_intersection(
 
 /// 通用差集运算。
 pub fn boolean_difference(a: &Solid, b: &Solid, tol: Tolerance) -> Result<Vec<Solid>, KernelError> {
-    // 使用多面体裁剪方法：a \ b
+    boolean_difference_with_plane_pairs(a, b, tol, None)
+}
+
+fn boolean_difference_with_plane_pairs(
+    a: &Solid,
+    b: &Solid,
+    tol: Tolerance,
+    plane_pairs_opt: Option<&[FaceIntersectionPair]>,
+) -> Result<Vec<Solid>, KernelError> {
+    // 先尝试平面面片剪裁示例
+    let shell_a = a.primary_shell();
+    let shell_b = b.primary_shell();
+    let mut plane_pairs_storage = Vec::new();
+    let plane_pairs: &[FaceIntersectionPair] = if let Some(pairs) = plane_pairs_opt {
+        pairs
+    } else {
+        plane_pairs_storage = collect_plane_face_intersections(shell_a, shell_b, tol);
+        plane_pairs_storage.as_slice()
+    };
+    if let Some(rebuilt) = rebuild_shell_from_plane_pairs(
+        shell_a,
+        plane_pairs,
+        BooleanOperation::Difference,
+        true,
+        tol,
+    )? {
+        return Solid::from_shell(rebuilt).map(|solid| vec![solid]);
+    }
+
+    // 回退多面体裁剪方法：a \ b
     let mut poly = match Polyhedron::from_solid(a, tol) {
         Some(poly) => poly,
         None => return Ok(Vec::new()),
     };
 
     // 对b的每个面进行裁剪
-    let shell_b = b.primary_shell();
     for (face_handle, face) in shell_b.faces() {
         match face.surface() {
             FaceSurface::Plane(plane) => {

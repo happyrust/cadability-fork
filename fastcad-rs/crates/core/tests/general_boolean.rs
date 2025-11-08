@@ -3,14 +3,16 @@
 use fastcad_core::{
     boolean::{
         boolean_difference, boolean_intersection, boolean_operation, boolean_union,
-        intersect_planar_faces, BooleanOperation,
+        intersect_faces_detail, intersect_planar_faces, intersect_polyhedral, subtract_polyhedral,
+        union_fragments, BooleanOperation,
     },
-    brep::{FaceHandle, Shell, Solid},
-    geometry::conical::ConicalSurface,
-    math::{Point3, Vector3},
+    brep::{FaceHandle, FaceSurface, Shell, Solid},
+    geometry::{conical::ConicalSurface, cylindrical::CylindricalSurface},
+    math::{Matrix3, Point2, Point3, Vector3},
     tolerance::Tolerance,
-    PlaneSurface,
+    ParametricSurface, PlaneSurface,
 };
+use std::cmp::Ordering;
 
 fn overall_bbox(solids: &[Solid]) -> Option<(Point3, Point3)> {
     let mut min = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
@@ -45,6 +47,72 @@ fn find_face_with_normal(shell: &Shell, normal: Vector3) -> Option<FaceHandle> {
     None
 }
 
+fn build_cylindrical_patch_solid(radius: f64, height: f64, angle: f64, thickness: f64) -> Solid {
+    let mut shell = Shell::new();
+    let half = height * 0.5;
+
+    let top_start = shell.add_vertex(Point3::new(radius, 0.0, half));
+    let top_end = shell.add_vertex(Point3::new(
+        radius * angle.cos(),
+        radius * angle.sin(),
+        half,
+    ));
+    let bottom_end = shell.add_vertex(Point3::new(
+        radius * angle.cos(),
+        radius * angle.sin(),
+        -half,
+    ));
+    let bottom_start = shell.add_vertex(Point3::new(radius, 0.0, -half));
+
+    let base_plane =
+        PlaneSurface::new(Point3::new(0.0, 0.0, -half), Vector3::X, Vector3::Y).unwrap();
+    let cylinder =
+        CylindricalSurface::new(base_plane, radius, Vector3::Z).expect("cylindrical surface");
+
+    shell
+        .add_face_with_surface(
+            &[top_start, top_end, bottom_end, bottom_start],
+            FaceSurface::Cylindrical(cylinder),
+        )
+        .expect("create cylindrical patch face");
+
+    shell
+        .thicken(0.0, thickness)
+        .expect("thicken cylindrical patch")
+}
+
+fn build_conical_patch_solid(
+    radius: f64,
+    height: f64,
+    angle: f64,
+    semi_angle: f64,
+    thickness: f64,
+) -> Solid {
+    let mut shell = Shell::new();
+    let apex = Point3::new(0.0, 0.0, -height * 0.5);
+    let axis = Vector3::Z;
+    let base_plane = PlaneSurface::new(apex + axis * 0.25, Vector3::X, Vector3::Y).unwrap();
+    let surface = ConicalSurface::new(apex, axis, base_plane, semi_angle).expect("conical surface");
+
+    let top = surface.evaluate(Point2::new(0.0, radius));
+    let top_end = surface.evaluate(Point2::new(angle, radius));
+    let bottom = surface.evaluate(Point2::new(angle, radius * 0.5));
+    let bottom_start = surface.evaluate(Point2::new(0.0, radius * 0.5));
+    let vertices = [
+        shell.add_vertex(top),
+        shell.add_vertex(top_end),
+        shell.add_vertex(bottom),
+        shell.add_vertex(bottom_start),
+    ];
+    shell
+        .add_face_with_surface(&vertices, FaceSurface::Conical(surface))
+        .expect("create conical patch face");
+
+    shell
+        .thicken(0.0, thickness)
+        .expect("thicken conical patch")
+}
+
 #[test]
 #[ignore = "待实现：构造包含圆柱面的壳体用于交线验证"]
 fn test_plane_cylinder_intersection_parallel() {
@@ -60,8 +128,7 @@ fn test_plane_cone_intersection() {
     let apex = Point3::ZERO;
     let axis = Vector3::Z;
     let base_plane = PlaneSurface::from_normal(Point3::ZERO, Vector3::Z).unwrap();
-    let _cone =
-        ConicalSurface::new(apex, axis, base_plane, std::f64::consts::PI / 4.0).unwrap();
+    let _cone = ConicalSurface::new(apex, axis, base_plane, std::f64::consts::PI / 4.0).unwrap();
 
     // 创建平面：垂直于Z轴，通过(0, 0, 1)
     let _plane = PlaneSurface::from_normal(Point3::new(0.0, 0.0, 1.0), Vector3::Z).unwrap();
@@ -181,6 +248,159 @@ fn test_boolean_difference_boxes() {
 }
 
 #[test]
+fn test_plane_split_difference_matches_poly_fallback() {
+    let tol = Tolerance::default();
+    let base = Solid::axis_aligned_box(Point3::new(-1.0, -1.0, -1.0), Point3::new(1.0, 1.0, 1.0))
+        .expect("base box");
+    let mut rotated =
+        Solid::axis_aligned_box(Point3::new(-0.6, -0.6, -1.2), Point3::new(0.9, 0.9, 0.8))
+            .expect("rotated box");
+    let rotation = Matrix3::from_rotation_z(0.45) * Matrix3::from_rotation_x(0.3);
+    rotated.transform(rotation, Vector3::new(0.15, -0.05, 0.1));
+
+    let plane_split = boolean_difference(&base, &rotated, tol).expect("plane split difference");
+    assert_eq!(plane_split.len(), 1, "difference should yield single solid");
+    let fallback = subtract_polyhedral(&base, &rotated, tol);
+    assert!(
+        !fallback.is_empty(),
+        "polyhedral fallback should yield solids"
+    );
+
+    let (expected_min, expected_max) = overall_bbox(&fallback).expect("fallback should have bbox");
+    let (actual_min, actual_max) =
+        overall_bbox(&plane_split).expect("plane split should have bbox");
+    assert!(
+        (actual_min - expected_min).length() <= tol.distance * 10.0,
+        "difference bbox min mismatch"
+    );
+    assert!(
+        (actual_max - expected_max).length() <= tol.distance * 10.0,
+        "difference bbox max mismatch"
+    );
+
+    let base_shell = base.primary_shell();
+    let result_shell = plane_split[0].primary_shell();
+    assert!(
+        result_shell.vertex_count() > base_shell.vertex_count(),
+        "difference should introduce additional vertices"
+    );
+    assert!(
+        result_shell.face_count() >= base_shell.face_count(),
+        "difference should not reduce face count"
+    );
+}
+
+#[test]
+fn test_plane_split_intersection_matches_poly_fallback() {
+    let tol = Tolerance::default();
+    let base = Solid::axis_aligned_box(Point3::new(-1.2, -0.8, -1.0), Point3::new(0.8, 1.1, 0.9))
+        .expect("base box");
+    let mut rotated =
+        Solid::axis_aligned_box(Point3::new(-0.5, -0.5, -0.9), Point3::new(1.2, 0.7, 1.0))
+            .expect("rotated box");
+    let rotation = Matrix3::from_rotation_y(0.5) * Matrix3::from_rotation_x(-0.25);
+    rotated.transform(rotation, Vector3::new(0.2, 0.15, -0.05));
+
+    let plane_split = boolean_intersection(&base, &rotated, tol).expect("plane split intersection");
+    assert_eq!(
+        plane_split.len(),
+        1,
+        "intersection should yield single solid"
+    );
+    let fallback =
+        intersect_polyhedral(&base, &rotated, tol).expect("polyhedral intersection should exist");
+
+    let (expected_min, expected_max) = fallback.bounding_box();
+    let (actual_min, actual_max) = plane_split[0].bounding_box();
+    assert!(
+        (actual_min - expected_min).length() <= tol.distance * 10.0,
+        "intersection bbox min mismatch"
+    );
+    assert!(
+        (actual_max - expected_max).length() <= tol.distance * 10.0,
+        "intersection bbox max mismatch"
+    );
+
+    let result_shell = plane_split[0].primary_shell();
+    assert!(
+        result_shell.vertex_count() >= fallback.primary_shell().vertex_count(),
+        "plane split intersection should have comparable detail"
+    );
+}
+
+#[test]
+fn test_plane_split_union_matches_fragments() {
+    let tol = Tolerance::default();
+    let base = Solid::axis_aligned_box(Point3::new(-1.0, -1.0, -0.8), Point3::new(0.9, 0.9, 1.2))
+        .expect("base box");
+    let mut shifted =
+        Solid::axis_aligned_box(Point3::new(-0.6, -0.4, -1.1), Point3::new(1.1, 0.8, 0.6))
+            .expect("shifted box");
+    let rotation = Matrix3::from_rotation_y(-0.35) * Matrix3::from_rotation_x(0.25);
+    shifted.transform(rotation, Vector3::new(0.2, -0.1, 0.15));
+
+    let union_result = boolean_union(&base, &shifted, tol).expect("plane split union");
+    assert!(
+        union_result.len() >= 2,
+        "union should produce multiple solids for partial overlap"
+    );
+    let fallback = union_fragments(&base, &shifted, tol);
+    assert!(!fallback.is_empty(), "fallback must produce fragments");
+
+    let mut result_indices: Vec<usize> = (0..union_result.len()).collect();
+    let mut fallback_indices: Vec<usize> = (0..fallback.len()).collect();
+    let bbox_key = |solid: &Solid| solid.bounding_box().0;
+    let cmp_indices = |lhs: usize, rhs: usize, solids: &[Solid]| -> Ordering {
+        let lhs_key = bbox_key(&solids[lhs]);
+        let rhs_key = bbox_key(&solids[rhs]);
+        lhs_key
+            .x
+            .partial_cmp(&rhs_key.x)
+            .unwrap_or(Ordering::Equal)
+            .then(lhs_key.y.partial_cmp(&rhs_key.y).unwrap_or(Ordering::Equal))
+            .then(lhs_key.z.partial_cmp(&rhs_key.z).unwrap_or(Ordering::Equal))
+    };
+    result_indices.sort_by(|&lhs, &rhs| cmp_indices(lhs, rhs, &union_result));
+    fallback_indices.sort_by(|&lhs, &rhs| cmp_indices(lhs, rhs, &fallback));
+
+    assert_eq!(
+        fallback_indices.len(),
+        result_indices.len(),
+        "union fragment count mismatch"
+    );
+
+    for (&result_idx, &fallback_idx) in result_indices.iter().zip(fallback_indices.iter()) {
+        let (r_min, r_max) = union_result[result_idx].bounding_box();
+        let (f_min, f_max) = fallback[fallback_idx].bounding_box();
+        assert!(
+            (r_min - f_min).length() <= tol.distance * 20.0,
+            "union bbox min mismatch: {:?} vs {:?}",
+            r_min,
+            f_min
+        );
+        assert!(
+            (r_max - f_max).length() <= tol.distance * 20.0,
+            "union bbox max mismatch: {:?} vs {:?}",
+            r_max,
+            f_max
+        );
+
+        let result_shell = union_result[result_idx].primary_shell();
+        let fallback_shell = fallback[fallback_idx].primary_shell();
+        assert!(
+            result_shell.face_count() >= fallback_shell.face_count(),
+            "union fragment {} has fewer faces than fallback",
+            result_idx
+        );
+        assert!(
+            result_shell.vertex_count() >= fallback_shell.vertex_count(),
+            "union fragment {} has fewer vertices than fallback",
+            result_idx
+        );
+    }
+}
+
+#[test]
 fn test_boolean_operation_enum() {
     // 测试布尔运算枚举
     let tol = Tolerance::default();
@@ -236,4 +456,172 @@ fn test_intersect_planar_faces_boxes() {
         // 这里主要验证函数能正常运行
         assert!(intersection.is_some() || intersection.is_none());
     }
+}
+
+#[test]
+fn test_plane_cylinder_intersection_loops() {
+    let tol = Tolerance::default();
+
+    let base_plane =
+        PlaneSurface::from_normal(Point3::new(0.0, 0.0, -1.0), Vector3::Z).expect("base plane");
+    let mut plane_shell = Shell::new();
+    let v0 = plane_shell.add_vertex(Point3::new(-2.0, -2.0, 0.0));
+    let v1 = plane_shell.add_vertex(Point3::new(2.0, -2.0, 0.0));
+    let v2 = plane_shell.add_vertex(Point3::new(2.0, 2.0, 0.0));
+    let v3 = plane_shell.add_vertex(Point3::new(-2.0, 2.0, 0.0));
+    let plane_face = plane_shell
+        .add_face_from_loop(&[v0, v1, v2, v3], base_plane)
+        .expect("plane face");
+
+    let mut cylinder_shell = Shell::new();
+    let top_start = cylinder_shell.add_vertex(Point3::new(1.0, 0.0, 1.0));
+    let top_end = cylinder_shell.add_vertex(Point3::new(0.0, 1.0, 1.0));
+    let bottom_end = cylinder_shell.add_vertex(Point3::new(0.0, 1.0, -1.0));
+    let bottom_start = cylinder_shell.add_vertex(Point3::new(1.0, 0.0, -1.0));
+    let cylinder_surface = CylindricalSurface::new(base_plane, 1.0, Vector3::Z).expect("cylinder");
+    cylinder_shell
+        .add_face_with_surface(
+            &[top_start, top_end, bottom_end, bottom_start],
+            FaceSurface::Cylindrical(cylinder_surface),
+        )
+        .expect("cylinder face");
+
+    let detail = intersect_faces_detail(
+        &plane_shell,
+        plane_face,
+        &cylinder_shell,
+        FaceHandle(0),
+        tol,
+    )
+    .expect("plane vs cylinder detail");
+    assert!(
+        !detail.loops_on_face_a.is_empty(),
+        "plane should receive loops for intersection"
+    );
+    assert!(
+        detail.projection_face_a.is_some(),
+        "plane projection should exist for intersection"
+    );
+}
+
+#[test]
+fn test_plane_cone_intersection_loops() {
+    let tol = Tolerance::default();
+
+    let plane_surface =
+        PlaneSurface::from_normal(Point3::new(0.0, 0.0, -0.2), Vector3::Z).expect("plane");
+    let mut plane_shell = Shell::new();
+    let v0 = plane_shell.add_vertex(Point3::new(-1.5, -1.5, 0.0));
+    let v1 = plane_shell.add_vertex(Point3::new(1.5, -1.5, 0.0));
+    let v2 = plane_shell.add_vertex(Point3::new(1.5, 1.5, 0.0));
+    let v3 = plane_shell.add_vertex(Point3::new(-1.5, 1.5, 0.0));
+    let plane_face = plane_shell
+        .add_face_from_loop(&[v0, v1, v2, v3], plane_surface)
+        .expect("plane face");
+
+    let apex = Point3::new(0.0, 0.0, -1.2);
+    let axis = Vector3::Z;
+    let base_plane =
+        PlaneSurface::new(Point3::new(0.0, 0.0, -0.6), Vector3::X, Vector3::Y).unwrap();
+    let semi_angle = std::f64::consts::PI / 6.0;
+    let cone_surface =
+        ConicalSurface::new(apex, axis, base_plane, semi_angle).expect("conical surface");
+
+    let mut cone_shell = Shell::new();
+    let parameters = [
+        Point2::new(0.0, 0.8),
+        Point2::new(1.0, 0.8),
+        Point2::new(1.0, 0.3),
+        Point2::new(0.0, 0.3),
+    ];
+    let verts: Vec<_> = parameters
+        .iter()
+        .map(|uv| cone_surface.evaluate(*uv))
+        .map(|p| cone_shell.add_vertex(p))
+        .collect();
+    cone_shell
+        .add_face_with_surface(&verts, FaceSurface::Conical(cone_surface))
+        .expect("cone patch");
+
+    let detail = intersect_faces_detail(&plane_shell, plane_face, &cone_shell, FaceHandle(0), tol)
+        .expect("plane vs cone detail");
+    assert!(
+        !detail.loops_on_face_a.is_empty(),
+        "plane should receive loops for cone intersection"
+    );
+    assert!(
+        detail.projection_face_a.is_some(),
+        "plane projection should exist for cone intersection"
+    );
+}
+
+#[test]
+fn test_plane_split_difference_with_cylindrical_solid() {
+    let tol = Tolerance::default();
+    let base = Solid::axis_aligned_box(Point3::new(-1.2, -1.2, -1.0), Point3::new(1.2, 1.2, 1.0))
+        .expect("base box");
+    let cutter = build_cylindrical_patch_solid(0.8, 2.0, std::f64::consts::PI * 0.75, 0.2);
+
+    let plane_split = boolean_difference(&base, &cutter, tol).expect("plane split difference");
+    assert!(
+        !plane_split.is_empty(),
+        "difference should produce solids for plane × cylinder"
+    );
+    let fallback = subtract_polyhedral(&base, &cutter, tol);
+    assert!(
+        !fallback.is_empty(),
+        "polyhedral fallback should produce fragments"
+    );
+
+    let (expected_min, expected_max) = overall_bbox(&fallback).expect("fallback should have bbox");
+    let (actual_min, actual_max) =
+        overall_bbox(&plane_split).expect("plane split should have bbox");
+    assert!(
+        (actual_min - expected_min).length() <= tol.distance * 10.0,
+        "plane split difference bbox min mismatch"
+    );
+    assert!(
+        (actual_max - expected_max).length() <= tol.distance * 10.0,
+        "plane split difference bbox max mismatch"
+    );
+
+    let plane_shell = plane_split[0].primary_shell();
+    assert!(
+        plane_shell.face_count() >= base.primary_shell().face_count(),
+        "difference should not reduce face count vs base"
+    );
+}
+
+#[test]
+fn test_plane_split_intersection_with_conical_solid() {
+    let tol = Tolerance::default();
+    let base = Solid::axis_aligned_box(Point3::new(-1.0, -1.0, -0.8), Point3::new(1.0, 1.0, 1.2))
+        .expect("base box");
+    let cone_solid = build_conical_patch_solid(0.9, 1.6, 1.2, std::f64::consts::PI / 4.0, 0.15);
+
+    let plane_split =
+        boolean_intersection(&base, &cone_solid, tol).expect("plane split intersection");
+    assert!(
+        !plane_split.is_empty(),
+        "intersection should produce solid for plane × cone"
+    );
+    let fallback = intersect_polyhedral(&base, &cone_solid, tol)
+        .expect("polyhedral intersection should exist");
+
+    let (expected_min, expected_max) = fallback.bounding_box();
+    let (actual_min, actual_max) = plane_split[0].bounding_box();
+    assert!(
+        (actual_min - expected_min).length() <= tol.distance * 10.0,
+        "plane split intersection bbox min mismatch"
+    );
+    assert!(
+        (actual_max - expected_max).length() <= tol.distance * 10.0,
+        "plane split intersection bbox max mismatch"
+    );
+
+    let plane_shell = plane_split[0].primary_shell();
+    assert!(
+        plane_shell.vertex_count() >= fallback.primary_shell().vertex_count(),
+        "plane split intersection should retain detail"
+    );
 }
