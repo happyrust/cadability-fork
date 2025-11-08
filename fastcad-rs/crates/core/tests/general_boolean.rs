@@ -625,3 +625,70 @@ fn test_plane_split_intersection_with_conical_solid() {
         "plane split intersection should retain detail"
     );
 }
+
+#[test]
+fn test_plane_split_difference_trims_cylinder_face() {
+    let tol = Tolerance::default();
+    let cylinder = build_cylindrical_patch_solid(0.8, 1.6, std::f64::consts::PI * 1.25, 0.25);
+    let cutter = Solid::axis_aligned_box(Point3::new(-0.5, -0.5, -1.0), Point3::new(0.5, 0.5, 1.0))
+        .expect("cutter");
+
+    let result = boolean_difference(&cylinder, &cutter, tol).expect("plane split diff");
+    assert_eq!(result.len(), 1, "difference should return single solid");
+    let fallback = subtract_polyhedral(&cylinder, &cutter, tol);
+    assert!(!fallback.is_empty(), "fallback diff should exist");
+
+    let cyl_faces = cylinder.primary_shell().face_count();
+    let result_faces = result[0].primary_shell().face_count();
+    assert!(
+        result_faces >= cyl_faces,
+        "trimmed cylinder should have at least original face count"
+    );
+    let (expected_min, expected_max) = overall_bbox(&fallback).expect("fallback should have bbox");
+    let (actual_min, actual_max) = result[0].bounding_box();
+    assert!(
+        (actual_min - expected_min).length() <= tol.distance * 10.0,
+        "difference bbox min mismatch"
+    );
+    assert!(
+        (actual_max - expected_max).length() <= tol.distance * 10.0,
+        "difference bbox max mismatch"
+    );
+}
+
+#[test]
+fn test_plane_split_intersection_trims_cone_face() {
+    let tol = Tolerance::default();
+    let cone = build_conical_patch_solid(
+        1.0,
+        1.8,
+        std::f64::consts::PI,
+        std::f64::consts::FRAC_PI_4,
+        0.2,
+    );
+    let cutter = Solid::axis_aligned_box(Point3::new(-0.7, -0.7, -0.4), Point3::new(0.7, 0.7, 1.2))
+        .expect("cutter box");
+
+    let result = boolean_intersection(&cone, &cutter, tol).expect("plane split intersection");
+    assert!(!result.is_empty(), "intersection should yield solid");
+    let fallback =
+        intersect_polyhedral(&cone, &cutter, tol).expect("fallback intersection should exist");
+
+    let cone_faces = cone.primary_shell().face_count();
+    let result_faces = result[0].primary_shell().face_count();
+    assert!(
+        result_faces >= cone_faces,
+        "trimmed cone should have at least original face count"
+    );
+
+    let (expected_min, expected_max) = fallback.bounding_box();
+    let (actual_min, actual_max) = result[0].bounding_box();
+    assert!(
+        (actual_min - expected_min).length() <= tol.distance * 10.0,
+        "intersection bbox min mismatch"
+    );
+    assert!(
+        (actual_max - expected_max).length() <= tol.distance * 10.0,
+        "intersection bbox max mismatch"
+    );
+}

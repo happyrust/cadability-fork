@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - boolean::collect_plane_face_intersections 现允许与圆柱/圆锥等曲面组合使用，并通过新测试覆盖平面剪裁圆柱/圆锥实体的差集与交集结果，确保 plane-split 流程可在复杂曲面场景下产生稳定输出
+- boolean::rebuild_shell_from_splits 现在可以基于交线环重建曲面（圆柱/圆锥）面片，新 helper `create_curved_faces_from_loops` 负责在原曲面上生成新的边界，从而在平面对曲面裁剪时对被裁曲面产生真实的子面
 - .github/workflows/fastcad-rs.yml - 基于 GitHub Actions 的 nightly CI，执行 `cargo fmt` 与 `cargo test`
 - docs/dotnet_integration_contract.md - 定义 Rust ↔ .NET 的 FFI 契约草案
 - FastCAD.RustBridge (.NET) - 新增 `IRustKernel`/`RustSolidHandle` 包装，封装 FFI 的版本查询、AABB 构造、布尔运算与点内测试

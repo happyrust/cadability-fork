@@ -2767,6 +2767,51 @@ pub fn create_plane_faces_from_loops(
     Ok(faces)
 }
 
+fn create_curved_faces_from_loops(
+    shell: &mut Shell,
+    surface: &FaceSurface,
+    loops: &[(Vec<Point3>, bool)],
+    tol: f64,
+    existing_vertices: Option<&[(Point3, VertexHandle)]>,
+) -> Result<Vec<FaceHandle>, KernelError> {
+    let mut faces = Vec::new();
+    let mut vertex_handles: Vec<(Point3, VertexHandle)> = existing_vertices
+        .map(|entries| entries.to_vec())
+        .unwrap_or_default();
+
+    let mut get_handle = |pt: Point3, shell: &mut Shell| {
+        for (existing_pt, handle) in &vertex_handles {
+            if (*existing_pt - pt).length_squared() <= tol * tol {
+                return *handle;
+            }
+        }
+        let handle = shell.add_vertex(pt);
+        vertex_handles.push((pt, handle));
+        handle
+    };
+
+    for (points, is_hole) in loops {
+        if *is_hole {
+            continue;
+        }
+        if points.len() < 4 {
+            continue;
+        }
+        let mut handles = Vec::new();
+        for pt in points.iter().take(points.len() - 1) {
+            let handle = get_handle(*pt, shell);
+            handles.push(handle);
+        }
+        if handles.len() < 3 {
+            continue;
+        }
+        let face = shell.add_face_with_surface(&handles, surface.clone())?;
+        faces.push(face);
+    }
+
+    Ok(faces)
+}
+
 fn collect_face_boundary_vertices(
     shell: &Shell,
     face: FaceHandle,
@@ -2885,7 +2930,20 @@ fn rebuild_shell_from_splits(
         if let Some(split) = grouped.get(&face_handle) {
             let plane = match face.surface() {
                 FaceSurface::Plane(plane) => *plane,
-                _ => continue,
+                _ => {
+                    let world_loops =
+                        build_world_loops_from_split(shell, &split.record, split.mode, tol)
+                            .ok_or(KernelError::Topology("no loops generated for split face"))?;
+                    let boundary = collect_face_boundary_vertices(shell, face_handle, &vertex_map);
+                    create_curved_faces_from_loops(
+                        &mut new_shell,
+                        face.surface(),
+                        &world_loops,
+                        tol.distance,
+                        Some(&boundary),
+                    )?;
+                    continue;
+                }
             };
             let world_loops = build_world_loops_from_split(shell, &split.record, split.mode, tol)
                 .ok_or(KernelError::Topology("no loops generated for split face"))?;
