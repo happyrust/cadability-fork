@@ -401,6 +401,62 @@ fn test_plane_split_union_matches_fragments() {
 }
 
 #[test]
+fn test_plane_split_union_with_curved_faces() {
+    let tol = Tolerance::default();
+    let cylinder = build_cylindrical_patch_solid(0.9, 1.8, std::f64::consts::PI * 0.9, 0.15);
+    let box_solid =
+        Solid::axis_aligned_box(Point3::new(-0.8, -0.8, -0.8), Point3::new(0.6, 0.6, 0.9))
+            .expect("box cutter");
+
+    let union_split = boolean_union(&cylinder, &box_solid, tol).expect("plane split union");
+    assert!(
+        union_split.len() >= 2,
+        "curved union should produce multiple fragments"
+    );
+    let fallback = union_fragments(&cylinder, &box_solid, tol.clone());
+    assert!(
+        fallback.len() == union_split.len(),
+        "fallback fragment count should match plane split union"
+    );
+
+    let mut split_indices: Vec<_> = (0..union_split.len()).collect();
+    let mut fallback_indices: Vec<_> = (0..fallback.len()).collect();
+    let bbox_key = |solid: &Solid| solid.bounding_box().0;
+    let cmp_indices = |lhs: usize, rhs: usize, solids: &[Solid]| -> Ordering {
+        let lhs_key = bbox_key(&solids[lhs]);
+        let rhs_key = bbox_key(&solids[rhs]);
+        lhs_key
+            .x
+            .partial_cmp(&rhs_key.x)
+            .unwrap_or(Ordering::Equal)
+            .then(lhs_key.y.partial_cmp(&rhs_key.y).unwrap_or(Ordering::Equal))
+            .then(lhs_key.z.partial_cmp(&rhs_key.z).unwrap_or(Ordering::Equal))
+    };
+    split_indices.sort_by(|&a, &b| cmp_indices(a, b, &union_split));
+    fallback_indices.sort_by(|&a, &b| cmp_indices(a, b, &fallback));
+
+    for (&split_idx, &fallback_idx) in split_indices.iter().zip(fallback_indices.iter()) {
+        let (split_min, split_max) = union_split[split_idx].bounding_box();
+        let (fallback_min, fallback_max) = fallback[fallback_idx].bounding_box();
+        assert!(
+            (split_min - fallback_min).length() <= tol.distance * 20.0,
+            "union fragment bbox min mismatch"
+        );
+        assert!(
+            (split_max - fallback_max).length() <= tol.distance * 20.0,
+            "union fragment bbox max mismatch"
+        );
+
+        let split_shell = union_split[split_idx].primary_shell();
+        let fallback_shell = fallback[fallback_idx].primary_shell();
+        assert!(
+            split_shell.vertex_count() >= fallback_shell.vertex_count(),
+            "plane split union fragment should match fallback detail"
+        );
+    }
+}
+
+#[test]
 fn test_boolean_operation_enum() {
     // 测试布尔运算枚举
     let tol = Tolerance::default();
