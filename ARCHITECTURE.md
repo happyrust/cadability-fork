@@ -47,6 +47,11 @@ CADability 是一个基于 .NET 的 3D CAD 系统类库和应用，采用 C# 开
   - `crates/core`: 核心几何引擎（BRep、布尔运算、空间索引）
   - `crates/viewer`: 查看器应用
 
+#### 当前阶段计划
+- **阶段1**：交线收集与 `FaceSplitRecord`（已完成）
+- **阶段2**：基于 `FaceSplitRecord` 的裁剪模式选择与子面生成 API（已完成）
+- **阶段3**：构建新壳体（复制未分割面 + 添加裁剪子面）、扩展到曲面并准备测试场景（进行中）
+
 ## 核心架构层次
 
 ### 1. 数据模型层 (CADability.GeoObject)
