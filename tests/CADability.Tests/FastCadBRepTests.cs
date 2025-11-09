@@ -11,7 +11,7 @@ public class FastCadBRepTests
 	private const double Tol = 1e-9;
 
 	private static string FixturePath =>
-		Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
+		System.IO.Path.GetFullPath(System.IO.Path.Combine(AppContext.BaseDirectory,
 			"..", "..", "..", "..", "..", "..",
 			"fastcad-rs", "tests", "fixtures", "parametric_geometry.json"));
 
@@ -60,8 +60,8 @@ public class FastCadBRepTests
 
 		foreach (var cylCase in fixture.CylindricalSurfaces ?? Array.Empty<CylindricalSurfaceCase>())
 		{
-			var directionX = ToVector(cylCase.BasePlane.UAxis) * cylCase.Radius;
-			var directionY = ToVector(cylCase.BasePlane.VAxis) * cylCase.Radius;
+			var directionX = cylCase.Radius * ToVector(cylCase.BasePlane.UAxis);
+			var directionY = cylCase.Radius * ToVector(cylCase.BasePlane.VAxis);
 			var directionZ = ToVector(cylCase.AxisDirection);
 			var surface = new CylindricalSurface(ToPoint(cylCase.BasePlane.Origin), directionX, directionY, directionZ);
 
@@ -101,7 +101,7 @@ public class FastCadBRepTests
 				axisDir.Norm();
 				var apex = surface.Location;
 				var vec = point - apex;
-				var projected = axisDir * (vec * axisDir);
+				var projected = (vec * axisDir) * axisDir;
 				var radial = vec - projected;
 				Assert.AreEqual(radius.Radius, radial.Length, 1e-6, $"{coneCase.Name}:Radius({radius.Distance})");
 			}

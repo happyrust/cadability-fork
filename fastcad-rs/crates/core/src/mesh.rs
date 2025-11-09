@@ -126,6 +126,7 @@ pub fn shell_to_trimesh(shell: &Shell, tol: Tolerance) -> TriMesh {
     }
 }
 
+/// 三角化单个面并返回面网格。
 pub fn face_to_trimesh(shell: &Shell, face: FaceHandle, tol: Tolerance) -> Option<TriMesh> {
     let face_ref = shell.face(face);
     let plane = face_ref.surface().plane()?;

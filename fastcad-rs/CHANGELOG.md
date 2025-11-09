@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - create_plane_faces_from_loops / create_curved_faces_from_loops 现在会对重复的环签名去重，避免 plane-split 在同一平面生成重复碎片
 - tests/general_boolean.rs::test_plane_cylinder_intersection_end_to_end - 新增平面×圆柱交线端到端回归，分别检验平行轴线与倾斜面 (椭圆+圆) 场景，并引入 `tests/fixtures/plane_cylinder_intersection.json` 作为期望线段数量基线
 - fastcad-viewer - 现在加载 `brep_rotated_boolean.json` 与 `brep_hole_boolean.json`，按面类型着色、通过右上角按钮控制 Fixture 显隐，并提供法向可视化开关
+- fastcad-viewer - 渲染 UV 参数线条并在切换 Fixture 时快速聚焦相机，以便更快比对 Rust 与 C# 的布尔结果
 - tests/general_boolean.rs::thickened_conical_difference - 新增平面差圆锥回归，验证 `subtract_polyhedral` 在圆锥壳裁剪上的片段计数与基线 `tests/fixtures/conical_shell_difference.json`
 - .github/workflows/fastcad-rs.yml - 基于 GitHub Actions 的 nightly CI，执行 `cargo fmt` 与 `cargo test`
 - docs/dotnet_integration_contract.md - 定义 Rust ↔ .NET 的 FFI 契约草案
@@ -61,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 重构 intersect_axis_aligned_box_bounds() 为共享工具函数
 - 改进代码格式和结构
 - 扩展布尔运算测试覆盖率
+- boolean::build_face_loops_from_segments 现在根据 segments 生成闭合的 `FaceIntersectionLoop`、合并近邻点，并作为 plane-split 的 fallback，确保 `FaceSplitRecord` 始终提供真实闭合环，行为与 C# `splitEdges/combineVertices` 保持一致
 
 ### Fixed
 - 优化差集结果的体素合并策略

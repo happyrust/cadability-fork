@@ -27,10 +27,24 @@ struct NormalHelper;
 #[derive(Component)]
 struct NormalsToggleButton;
 
+#[derive(Component)]
+struct UVToggleButton;
+
+#[derive(Component)]
+struct FixtureUVLines {
+    name: String,
+}
+
+#[derive(Component)]
+struct MainCamera;
+
 #[derive(Resource, Default)]
 struct ViewerState {
     visibility: BTreeMap<String, bool>,
     show_normals: bool,
+    show_uv_lines: bool,
+    camera_target: Option<Vec3>,
+    fixture_centers: BTreeMap<String, Vec3>,
 }
 
 fn main() {
@@ -48,6 +62,9 @@ fn main() {
         .add_systems(Update, fixture_button_system)
         .add_systems(Update, normals_toggle_system)
         .add_systems(Update, update_normal_visibility)
+        .add_systems(Update, uv_toggle_system)
+        .add_systems(Update, update_uv_visibility)
+        .add_systems(Update, camera_focus_system)
         .run();
 }
 
@@ -60,6 +77,7 @@ fn setup(
     commands.spawn((
         Camera3d::default(),
         Transform::from_xyz(6.0, 6.0, 6.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y),
+        MainCamera,
     ));
 
     commands.spawn((
@@ -74,6 +92,18 @@ fn setup(
     let tol = Tolerance::default();
     let mut fixture_names = Vec::new();
     for (solid, _color, fixture_name) in demo_solids() {
+        if let Some(name) = fixture_name.clone() {
+            let bbox = solid.bounding_box();
+            let center = Vec3::new(
+                ((bbox.0.x + bbox.1.x) * 0.5) as f32,
+                ((bbox.0.y + bbox.1.y) * 0.5) as f32,
+                ((bbox.0.z + bbox.1.z) * 0.5) as f32,
+            );
+            viewer_state
+                .fixture_centers
+                .entry(name.clone())
+                .or_insert(center);
+        }
         for shell in solid.shells() {
             for (face_handle, face) in shell.faces() {
                 if let Some(tri_mesh) = face_to_trimesh(shell, face_handle, tol) {
@@ -81,7 +111,6 @@ fn setup(
                     let normals_mesh = normals_from_trimesh(&tri_mesh);
                     let mesh_handle = meshes.add(mesh);
                     let normals_handle = meshes.add(normals_mesh);
-
                     let material_handle = materials.add(StandardMaterial {
                         base_color: color_for_surface(face.surface()),
                         metallic: 0.1,
@@ -89,7 +118,6 @@ fn setup(
                         reflectance: 0.2,
                         ..default()
                     });
-
                     let mut mesh_entity = commands.spawn((
                         Mesh3d(mesh_handle),
                         MeshMaterial3d(material_handle),
@@ -108,7 +136,6 @@ fn setup(
                         Visibility::VISIBLE,
                         NormalHelper,
                     ));
-
                     if let Some(name) = fixture_name.clone() {
                         mesh_entity.insert(FixtureTag(name.clone()));
                         normals_entity.insert(FixtureTag(name.clone()));
@@ -117,11 +144,30 @@ fn setup(
                             fixture_names.push(name);
                         }
                     }
+                    if let Some(uv_mesh) = uv_lines_for_face(shell, face_handle, tol) {
+                        let uv_handle = meshes.add(uv_mesh);
+                        let mut uv_entity = commands.spawn((
+                            Mesh3d(uv_handle),
+                            MeshMaterial3d(StandardMaterial {
+                                base_color: Color::LIME,
+                                emissive: Color::LIME,
+                                unlit: true,
+                                ..default()
+                            }),
+                            Transform::default(),
+                            Visibility::VISIBLE,
+                            FixtureUVLines {
+                                name: fixture_name.clone().unwrap_or_default(),
+                            },
+                        ));
+                        if let Some(name) = fixture_name.clone() {
+                            uv_entity.insert(FixtureTag(name));
+                        }
+                    }
                 }
             }
         }
     }
-
     if !fixture_names.is_empty() {
         commands
             .spawn(NodeBundle {
@@ -164,7 +210,7 @@ fn setup(
                                     ..default()
                                 },
                             ));
-                            });
+                        });
                 }
                 parent
                     .spawn((
@@ -183,6 +229,30 @@ fn setup(
                     .with_children(|btn| {
                         btn.spawn(TextBundle::from_section(
                             "Normals",
+                            TextStyle {
+                                font_size: 16.0,
+                                color: Color::WHITE,
+                                ..default()
+                            },
+                        ));
+                    });
+                parent
+                    .spawn((
+                        ButtonBundle {
+                            style: Style {
+                                size: Size::new(Val::Px(220.0), Val::Px(32.0)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            background_color: Color::GRAY.into(),
+                            ..default()
+                        },
+                        UVToggleButton,
+                    ))
+                    .with_children(|btn| {
+                        btn.spawn(TextBundle::from_section(
+                            "UV Lines",
                             TextStyle {
                                 font_size: 16.0,
                                 color: Color::WHITE,
@@ -212,7 +282,10 @@ fn mesh_from_trimesh(tri_mesh: &TriMesh) -> Mesh {
         .flat_map(|tri| tri.iter().map(|idx| *idx as u32))
         .collect();
 
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(
@@ -310,6 +383,11 @@ fn fixture_button_system(
             } else {
                 Color::GRAY.into()
             };
+            if *entry {
+                if let Some(center) = viewer_state.fixture_centers.get(&tag.name) {
+                    viewer_state.camera_target = Some(*center);
+                }
+            }
         }
     }
 }
@@ -350,6 +428,46 @@ fn update_normal_visibility(
 ) {
     for mut visibility in query.iter_mut() {
         visibility.is_visible = viewer_state.show_normals;
+    }
+}
+
+fn uv_toggle_system(
+    mut interaction_query: Query<
+        (&UVToggleButton, &Interaction, &mut BackgroundColor),
+        (Changed<Interaction>, With<Button>),
+    >,
+    mut viewer_state: ResMut<ViewerState>,
+) {
+    for (_tag, interaction, mut color) in interaction_query.iter_mut() {
+        if matches!(*interaction, Interaction::Clicked) {
+            viewer_state.show_uv_lines = !viewer_state.show_uv_lines;
+            *color = if viewer_state.show_uv_lines {
+                Color::GREEN.into()
+            } else {
+                Color::GRAY.into()
+            };
+        }
+    }
+}
+
+fn update_uv_visibility(
+    viewer_state: Res<ViewerState>,
+    mut query: Query<&mut Visibility, With<FixtureUVLines>>,
+) {
+    for mut visibility in query.iter_mut() {
+        visibility.is_visible = viewer_state.show_uv_lines;
+    }
+}
+
+fn camera_focus_system(
+    mut viewer_state: ResMut<ViewerState>,
+    mut query: Query<&mut Transform, With<MainCamera>>,
+) {
+    if let Some(target) = viewer_state.camera_target.take() {
+        for mut transform in query.iter_mut() {
+            transform.translation = target + Vec3::new(0.0, 2.5, 4.0);
+            transform.look_at(target, Vec3::Y);
+        }
     }
 }
 

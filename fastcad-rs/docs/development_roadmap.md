@@ -42,6 +42,7 @@
 - [x] 原型实现 `BsplineSurface::clip_by_polygon`（先行支持同域多边形）
 - [x] 扩展角度裁剪策略到参数化环集合（FaceProjection 已为 Bspline 面提供参数环）
 - [x] 文档记录设计决策到 `docs/boolean_mvp.md`
+- [x] 复刻 C# `splitEdges`/`combineVertices` 逻辑：先把交线段拼接为闭合 `FaceIntersectionLoop`，再合并近邻节点，保证 `FaceSplitRecord` 始终返回真实环，plane-split 与 C# 结果保持一致
 
 **验收**: 通用布尔运算支持圆柱/圆锥/B-Spline 面的稳定裁剪
 
@@ -54,8 +55,8 @@
  - [x] 实现按面类型着色 (平面/圆柱/圆锥/NURBS)
  - [x] 添加显隐切换 UI（右上角按钮控制各 Fixture）
  - [x] 渲染法向向量可视化 + UI 切换
- - [ ] 渲染 UV 网格参数线
- - [ ] 添加相机快速定位到选中面
+- [x] 渲染 UV 网格参数线
+- [x] 添加相机快速定位到选中面
 
 **验收**: 可在 Viewer 中对比 Rust 与 C# 布尔结果，直观观察差异
 

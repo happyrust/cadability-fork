@@ -2,6 +2,8 @@
 
 本文档记录 CADability → fastcad-rs 移植工作的阶段性目标、交付成果与近期任务，便于团队协作与持续跟踪。当前主线聚焦 **阶段 1：参数曲面布尔闭环**，同时预先规划阶段 2~5 的目标与交付，以便保持连续性。
 
+> **📖 相关文档**: [详细开发路线图](development_roadmap.md) - 提供更细化的任务分解、优先级排序和近期行动项。
+
 ## 1. 背景与目标
 - Rust 端 `fastcad-rs` 已具备半边拓扑、基础布尔原型、OBJ/Trimesh 导出等能力，但对圆柱/圆锥/样条等参数曲面仍缺乏稳定的裁剪与拼接。
 - 为了尽快让 CADability 在 C#/FFI 层面复用 Rust 布尔结果，需要先打通“曲面裁剪 + FaceProjection + 环分类”的端到端链路。
@@ -51,6 +53,7 @@
 - **跨仓库同步**：继续使用 `scripts/sync-fastcad-only.sh` 将 Rust 子树推送到 `fastcad-only` 分支；需要 PR/强推时参考 `fastcad-rs/docs/porting.md`。
 
 ## 6. 进度记录
+- 2025-11-09：创建[详细开发路线图](development_roadmap.md)，包含任务分解、优先级、KPI 指标与近期行动项。
 - 2024-11-09：阶段 1 计划创建，提交 [`fastcad-only`](https://github.com/happyrust/fastcad-rs/tree/fastcad-only) 分支基线；同步脚本与文档就绪。
 - （请在每次里程碑达成或任务完成后更新此章节）。
 

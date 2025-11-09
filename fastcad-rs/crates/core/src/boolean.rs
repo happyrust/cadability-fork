@@ -1,7 +1,7 @@
 //! 简化布尔运算原型（仅支持轴对齐盒体）。
 
 use crate::{
-    brep::{FaceHandle, FaceSurface, HalfEdgeHandle, Shell, Solid, VertexHandle},
+    brep::{FaceHandle, FaceLoopResult, FaceSurface, HalfEdgeHandle, Shell, Solid, VertexHandle},
     error::KernelError,
     geometry::{
         bspline::BsplineSurface, conical::ConicalSurface, cylindrical::CylindricalSurface,
@@ -725,10 +725,26 @@ pub fn intersect_faces_detail(
         return None;
     }
     let loops3d = segments_to_loops(&segments, tol.distance);
-    let loops_on_face_a =
+    eprintln!(
+        "segments loops count {} segments length {}",
+        loops3d.len(),
+        segments.len()
+    );
+    let fallback_loops = build_face_loops_from_segments(&segments, tol.distance);
+    let initial_loops_a =
         classify_loops_for_face(&loops3d, shell_a, face_a, tol).unwrap_or_default();
-    let loops_on_face_b =
+    let initial_loops_b =
         classify_loops_for_face(&loops3d, shell_b, face_b, tol).unwrap_or_default();
+    let loops_on_face_a = if initial_loops_a.is_empty() {
+        fallback_loops.clone()
+    } else {
+        initial_loops_a
+    };
+    let loops_on_face_b = if initial_loops_b.is_empty() {
+        fallback_loops
+    } else {
+        initial_loops_b
+    };
     let projection_face_a =
         face_projection_with_intersections(shell_a, face_a, &loops_on_face_a, tol);
     let projection_face_b =
@@ -785,11 +801,23 @@ pub fn build_world_loops_from_split(
     mode: FaceClipMode,
     tol: Tolerance,
 ) -> Option<Vec<(Vec<Point3>, bool)>> {
-    let projection = split
+    if let Some(projection) = split
         .projection
         .clone()
-        .or_else(|| FaceProjection::from_face(shell, split.face, tol))?;
-    projection.clipped_world_loops(&split.loops, mode, tol.distance)
+        .or_else(|| FaceProjection::from_face(shell, split.face, tol))
+    {
+        projection.clipped_world_loops(&split.loops, mode, tol.distance)
+    } else if !split.loops.is_empty() {
+        Some(
+            split
+                .loops
+                .iter()
+                .map(|loop_info| (loop_info.points.clone(), loop_info.is_hole))
+                .collect(),
+        )
+    } else {
+        None
+    }
 }
 
 fn intersect_faces_segments(
@@ -867,6 +895,7 @@ fn collect_plane_split_requests(
     plane_pairs: &[FaceIntersectionPair],
     operation: BooleanOperation,
     on_first_shell: bool,
+    tol: f64,
 ) -> Vec<(FaceSplitRecord, FaceClipMode)> {
     let mut splits = Vec::new();
     for pair in plane_pairs {
@@ -877,7 +906,33 @@ fn collect_plane_split_requests(
             pair.face_b
         };
         if let Some(mode) = operation_clip_mode(operation, is_face_from_first, true) {
+            eprintln!(
+                "plane pair {:?} segments {}, loopsA {}, loopsB {}",
+                face_handle,
+                pair.detail.segments.len(),
+                pair.detail.loops_on_face_a.len(),
+                pair.detail.loops_on_face_b.len()
+            );
             let split = FaceSplitRecord::from_detail(face_handle, &pair.detail, on_first_shell);
+            let split = if split.loops.is_empty() {
+                let fallback_loops = build_face_loops_from_segments(&pair.detail.segments, tol);
+                if fallback_loops.is_empty() {
+                    split
+                } else {
+                    FaceSplitRecord {
+                        loops: fallback_loops,
+                        ..split
+                    }
+                }
+            } else {
+                split
+            };
+            if split.loops.is_empty() {
+                eprintln!(
+                    "plane split request still has no loops for face {:?}",
+                    face_handle
+                );
+            }
             if !split.loops.is_empty() {
                 splits.push((split, mode));
             }
@@ -896,7 +951,8 @@ fn rebuild_shell_from_plane_pairs(
     if plane_pairs.is_empty() {
         return Ok(None);
     }
-    let split_requests = collect_plane_split_requests(plane_pairs, operation, on_first_shell);
+    let split_requests =
+        collect_plane_split_requests(plane_pairs, operation, on_first_shell, tol.distance);
     if split_requests.is_empty() {
         return Ok(None);
     }
@@ -2125,6 +2181,138 @@ fn segments_to_loops(segments: &[(Point3, Point3)], tol: f64) -> Vec<Vec<Point3>
     loops
 }
 
+fn point_on_segment_3d(point: Point3, start: Point3, end: Point3, tol: f64) -> bool {
+    let seg = end - start;
+    let seg_len_sq = seg.length_squared();
+    if seg_len_sq <= tol * tol {
+        return (point - start).length_squared() <= tol * tol;
+    }
+    let proj = (point - start).dot(seg) / seg_len_sq;
+    if proj < -tol || proj > 1.0 + tol {
+        return false;
+    }
+    let closest = start + seg * proj.max(0.0).min(1.0);
+    (point - closest).length_squared() <= tol * tol
+}
+
+fn face_has_vertex_at(
+    shell: &Shell,
+    face: FaceHandle,
+    point: Point3,
+    tol: Tolerance,
+) -> Option<VertexHandle> {
+    for he in shell.face_loop(face) {
+        let vertex = shell.half_edge(he).origin();
+        if tol.is_equal_points(shell.vertex_position(vertex), point) {
+            return Some(vertex);
+        }
+    }
+    None
+}
+
+fn split_face_edge_at_point(
+    shell: &mut Shell,
+    face: FaceHandle,
+    position: Point3,
+    tol: Tolerance,
+) -> Option<VertexHandle> {
+    if let Some(existing) = face_has_vertex_at(shell, face, position, tol) {
+        return Some(existing);
+    }
+    let handles = shell.face_loop(face);
+    for he_handle in handles {
+        let start = shell.vertex_position(shell.half_edge(he_handle).origin());
+        let next_handle = shell.half_edge(he_handle).next();
+        let end = shell.vertex_position(shell.half_edge(next_handle).origin());
+        if point_on_segment_3d(position, start, end, tol.distance) {
+            if let Ok((vertex, _, _)) = shell.split_half_edge(he_handle, position, tol) {
+                return Some(vertex);
+            }
+        }
+    }
+    None
+}
+
+fn split_face_edges_at_segments(
+    shell: &mut Shell,
+    face: FaceHandle,
+    segments: &[(Point3, Point3)],
+    tol: f64,
+) -> Vec<FaceIntersectionLoop> {
+    let tolerance = Tolerance::with_values(tol, tol);
+    let mut loops = Vec::new();
+    for &(start, end) in segments {
+        let start_vertex = split_face_edge_at_point(shell, face, start, tolerance);
+        let end_vertex = split_face_edge_at_point(shell, face, end, tolerance);
+        let mut pts = Vec::new();
+        if let Some(v) = start_vertex {
+            pts.push(shell.vertex_position(v));
+        } else {
+            pts.push(start);
+        }
+        if let Some(v) = end_vertex {
+            pts.push(shell.vertex_position(v));
+        } else {
+            pts.push(end);
+        }
+        if (pts.first().unwrap() - pts.last().unwrap()).length() > tol {
+            pts.push(pts[0]);
+        }
+        loops.push(FaceIntersectionLoop {
+            points: pts,
+            is_hole: false,
+        });
+    }
+    loops
+}
+
+fn build_face_loops_from_segments(
+    segments: &[(Point3, Point3)],
+    tol: f64,
+) -> Vec<FaceIntersectionLoop> {
+    let tol_sq = tol * tol;
+    segments_to_loops(segments, tol)
+        .into_iter()
+        .filter_map(|loop_points| {
+            if loop_points.len() < 3 {
+                return None;
+            }
+            let mut deduped: Vec<Point3> = Vec::with_capacity(loop_points.len());
+            for point in loop_points {
+                let should_push = match deduped.last() {
+                    Some(last) => (point - *last).length_squared() > tol_sq,
+                    None => true,
+                };
+                if should_push {
+                    deduped.push(point);
+                }
+            }
+            while deduped.len() > 1 {
+                if let (Some(first), Some(last)) = (deduped.first(), deduped.last()) {
+                    if (first - last).length_squared() <= tol_sq {
+                        deduped.pop();
+                        continue;
+                    }
+                }
+                break;
+            }
+            if deduped.len() < 3 {
+                return None;
+            }
+            let first = *deduped.first().unwrap();
+            if (deduped.last().unwrap() - first).length_squared() > tol_sq {
+                deduped.push(first);
+            } else {
+                *deduped.last_mut().unwrap() = first;
+            }
+            Some(FaceIntersectionLoop {
+                points: deduped,
+                is_hole: false,
+            })
+        })
+        .collect()
+}
+
 fn project_point_to_surface_uv(
     surface: &FaceSurface,
     point: Point3,
@@ -2512,6 +2700,8 @@ pub struct FaceSplitRecord {
     pub loops: Vec<FaceIntersectionLoop>,
     /// 可选：带交线环的面投影，可用于生成 UV/3D 环。
     pub projection: Option<FaceProjection>,
+    /// 原始交线段（可供重新拆分面用）。
+    pub segments: Vec<(Point3, Point3)>,
 }
 
 impl FaceSplitRecord {
@@ -2527,10 +2717,16 @@ impl FaceSplitRecord {
         } else {
             detail.projection_face_b.clone()
         };
+        let segments = if on_first {
+            detail.segments.clone()
+        } else {
+            detail.segments.clone()
+        };
         FaceSplitRecord {
             face,
             loops,
             projection,
+            segments,
         }
     }
 }
@@ -2599,33 +2795,36 @@ impl FaceProjection {
             }
             FaceSurface::Bspline(surface) => {
                 let loops = shell.face_loops_indices(face, tol.distance);
+                let fallback_plane = plane_from_face_loops(shell, &loops, tol.distance);
                 let mut uv_loops = Vec::new();
-                for indices in &loops.outlines {
-                    if let Some(points) = project_loop_parametric(
-                        shell,
-                        &FaceSurface::Bspline(surface.clone()),
-                        indices,
-                        tol.distance,
-                    ) {
-                        uv_loops.push(FaceLoop2D {
-                            points,
-                            is_hole: false,
-                        });
-                    }
-                }
-                for indices in &loops.holes {
+                let mut push_loop = |indices: &[usize], is_hole: bool| {
                     if let Some(mut points) = project_loop_parametric(
                         shell,
                         &FaceSurface::Bspline(surface.clone()),
                         indices,
                         tol.distance,
                     ) {
-                        points.reverse();
-                        uv_loops.push(FaceLoop2D {
-                            points,
-                            is_hole: true,
-                        });
+                        if is_hole {
+                            points.reverse();
+                        }
+                        uv_loops.push(FaceLoop2D { points, is_hole });
+                        return;
                     }
+                    if let Some(plane) = &fallback_plane {
+                        if let Some(mut points) = project_loop(shell, plane, indices, tol.distance)
+                        {
+                            if is_hole {
+                                points.reverse();
+                            }
+                            uv_loops.push(FaceLoop2D { points, is_hole });
+                        }
+                    }
+                };
+                for indices in &loops.outlines {
+                    push_loop(indices, false);
+                }
+                for indices in &loops.holes {
+                    push_loop(indices, true);
                 }
                 if uv_loops.is_empty() {
                     None
@@ -3023,6 +3222,7 @@ fn rebuild_shell_from_splits(
                 face: record.face,
                 loops: Vec::new(),
                 projection: record.projection.clone(),
+                segments: record.segments.clone(),
             },
             mode: *mode,
         });
@@ -3042,13 +3242,37 @@ fn rebuild_shell_from_splits(
         vertex_map.push(new_shell.add_vertex(vertex.position()));
     }
 
+    let mut working_shell = shell.clone();
     for (face_handle, face) in shell.faces() {
-        if let Some(split) = grouped.get(&face_handle) {
+        if let Some(entry) = grouped.get_mut(&face_handle) {
+            if entry.record.loops.is_empty() && !entry.record.segments.is_empty() {
+                let refined = split_face_edges_at_segments(
+                    &mut working_shell,
+                    face_handle,
+                    &entry.record.segments,
+                    tol.distance,
+                );
+                if !refined.is_empty() {
+                    entry.record.loops = refined;
+                }
+            }
             let plane = match face.surface() {
                 FaceSurface::Plane(plane) => *plane,
                 _ => {
                     let world_loops =
-                        build_world_loops_from_split(shell, &split.record, split.mode, tol)
+                        build_world_loops_from_split(shell, &entry.record, entry.mode, tol)
+                            .or_else(|| {
+                                Some(
+                                    entry
+                                        .record
+                                        .loops
+                                        .iter()
+                                        .map(|loop_info| {
+                                            (loop_info.points.clone(), loop_info.is_hole)
+                                        })
+                                        .collect(),
+                                )
+                            })
                             .ok_or(KernelError::Topology("no loops generated for split face"))?;
                     let boundary = collect_face_boundary_vertices(shell, face_handle, &vertex_map);
                     create_curved_faces_from_loops(
@@ -3061,7 +3285,17 @@ fn rebuild_shell_from_splits(
                     continue;
                 }
             };
-            let world_loops = build_world_loops_from_split(shell, &split.record, split.mode, tol)
+            let world_loops = build_world_loops_from_split(shell, &entry.record, entry.mode, tol)
+                .or_else(|| {
+                    Some(
+                        entry
+                            .record
+                            .loops
+                            .iter()
+                            .map(|loop_info| (loop_info.points.clone(), loop_info.is_hole))
+                            .collect(),
+                    )
+                })
                 .ok_or(KernelError::Topology("no loops generated for split face"))?;
             let boundary = collect_face_boundary_vertices(shell, face_handle, &vertex_map);
             create_plane_faces_from_loops(
@@ -3623,6 +3857,50 @@ fn project_loop(
     Some(points)
 }
 
+fn plane_from_face_loops(shell: &Shell, loops: &FaceLoopResult, tol: f64) -> Option<PlaneSurface> {
+    loops
+        .outlines
+        .iter()
+        .chain(loops.holes.iter())
+        .find_map(|indices| plane_from_indices(shell, indices, tol))
+}
+
+fn plane_from_indices(shell: &Shell, indices: &[usize], tol: f64) -> Option<PlaneSurface> {
+    if indices.len() < 3 {
+        return None;
+    }
+    let mut unique = Vec::new();
+    for &idx in indices {
+        let point = shell.vertices()[idx].position();
+        if unique
+            .iter()
+            .any(|existing: &Point3| (existing - point).length_squared() <= tol * tol)
+        {
+            continue;
+        }
+        unique.push(point);
+        if unique.len() >= 3 {
+            break;
+        }
+    }
+    if unique.len() < 3 {
+        return None;
+    }
+    for i in 0..unique.len() {
+        for j in (i + 1)..unique.len() {
+            for k in (j + 1)..unique.len() {
+                let normal = (unique[j] - unique[i]).cross(unique[k] - unique[i]);
+                if normal.length_squared() > tol * tol {
+                    if let Some(plane) = PlaneSurface::from_normal(unique[i], normal) {
+                        return Some(plane);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn project_loop_parametric(
     shell: &Shell,
     surface: &FaceSurface,
@@ -3770,10 +4048,12 @@ impl Polyhedron {
                 });
             }
             if !poly_loops.is_empty() {
-                faces.push(PolyhedronFace {
-                    loops: poly_loops,
-                    plane: face.plane(),
-                });
+                if let Some(plane) = face.surface().plane() {
+                    faces.push(PolyhedronFace {
+                        loops: poly_loops,
+                        plane,
+                    });
+                }
             }
         }
         Some(Self { vertices, faces })
@@ -4308,6 +4588,25 @@ fn boolean_difference_with_plane_pairs(
         plane_pairs_storage = collect_plane_face_intersections(shell_a, shell_b, tol);
         plane_pairs_storage.as_slice()
     };
+    let plane_pairs_rev_storage = collect_plane_face_intersections(shell_b, shell_a, tol);
+    let plane_pairs_rev_swapped: Vec<FaceIntersectionPair> = plane_pairs_rev_storage
+        .iter()
+        .map(|pair| FaceIntersectionPair {
+            face_a: pair.face_b,
+            face_b: pair.face_a,
+            detail: pair.detail.swapped(),
+        })
+        .collect();
+    let plane_pairs_rev = plane_pairs_rev_swapped.as_slice();
+    if let Some(rebuilt) = rebuild_shell_from_plane_pairs(
+        shell_a,
+        plane_pairs_rev,
+        BooleanOperation::Difference,
+        true,
+        tol,
+    )? {
+        return Solid::from_shell(rebuilt).map(|solid| vec![solid]);
+    }
     if let Some(rebuilt) = rebuild_shell_from_plane_pairs(
         shell_a,
         plane_pairs,
