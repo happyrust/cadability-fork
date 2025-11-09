@@ -209,6 +209,77 @@ fn periodic_bspline_surface_dual_direction_derivatives() {
 }
 
 #[test]
+fn bspline_clip_by_polygon_full_domain() {
+    let knots = knot_vec(&[0.0, 1.0], &[2, 2]);
+    let surface = BsplineSurface::new(
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(1.0, 0.0, 1.0),
+            Point3::new(1.0, 1.0, 1.0),
+        ],
+        2,
+        2,
+        None,
+        knots.clone(),
+        knots,
+        1,
+        1,
+        false,
+        false,
+    )
+    .expect("construct surface");
+
+    let polygon = [
+        Point2::new(0.0, 0.0),
+        Point2::new(1.0, 0.0),
+        Point2::new(1.0, 1.0),
+        Point2::new(0.0, 1.0),
+    ];
+    let clipped = surface
+        .clip_by_polygon(&polygon)
+        .expect("full-domain polygon should be accepted");
+    assert!(clipped.is_some(), "full domain should return a surface");
+}
+
+#[test]
+fn bspline_clip_by_polygon_baseline_none() {
+    let knots = knot_vec(&[0.0, 1.0], &[2, 2]);
+    let surface = BsplineSurface::new(
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(1.0, 0.0, 1.0),
+            Point3::new(1.0, 1.0, 1.0),
+        ],
+        2,
+        2,
+        None,
+        knots.clone(),
+        knots,
+        1,
+        1,
+        false,
+        false,
+    )
+    .expect("construct surface");
+
+    let polygon = [
+        Point2::new(0.2, 0.2),
+        Point2::new(0.8, 0.2),
+        Point2::new(0.8, 0.8),
+        Point2::new(0.2, 0.8),
+    ];
+    let clipped = surface
+        .clip_by_polygon(&polygon)
+        .expect("partial polygon should not panic");
+    assert!(
+        clipped.is_none(),
+        "partial polygon currently rounds to None"
+    );
+}
+
+#[test]
 fn periodic_bspline_interpolation_closes_loop() {
     let points = vec![
         Point3::new(0.0, 0.0, 0.0),

@@ -49,6 +49,32 @@
 3. 编写 `cargo test` 单元 + `dotnet` 基线测试，确保数值一致。  
 4. 迭代引入 Octree/更丰富曲面支撑，为差集、复杂体做准备。
 
+## 6. B-Spline 曲面裁剪策略（阶段 2.3）
+
+当前布尔路径已经能处理平面/圆柱/圆锥面，下一步需将 B-Spline 曲面也纳入裁剪管线。设计思路如下：
+
+1. **参数域环集合**  
+   - `FaceIntersectionDetail` 提供 3D 交线段；结合 `FaceProjection` 将交线投影到面局部 UV 域，得到参数化环集合（`FaceLoop2D`/`FaceIntersectionLoop`）。  
+   - 对于 B-Spline 面，这些环可视为裁剪多边形（或多个环/孔）的参数路径。
+
+2. **裁剪策略：采样 vs 精确**  
+   - **采样**：在 UV 域上按分辨率采样点、判断是否位于多边形内部（使用 `point_in_polygon_2d`），有效构建网格化顶点并重构面片，可快速恢复拓扑。  
+   - **精确**：利用 B-Spline 曲面库（`BsplineSurface::evaluate` + `derivatives`）配合 Newton/拟牛顿求解的 UV 交点，直接沿交线重构补片，适用于高精度场景。  
+   - 初期优先使用采样，并在 `BsplineSurface::clip_by_polygon` 原型中验证边界判定；后期再切换到精确求解（Newton + 参数箭头，处理交线重建和闭合环）。
+
+3. **角度裁剪扩展**  
+   - `collect_cylindrical_face_ranges` 已基于角度区间限制裁剪采样，现在计划将角度裁剪策略抽象为“参数环”接口，为 B-Spline 参数域（UV）提供一致的输入表示。  
+   - 后续可将这些参数环 feed 给 `BsplineSurface::clip_by_polygon`，并在 `clip_by_cylindrical_surface`/`clip_by_conical_surface` 复用相同投影/环分类 pipeline。
+
+4. **接口原型**  
+   - `BsplineSurface::clip_by_polygon(&[Point2])` 当前在 `geometry/bspline.rs` 中提供原型：基础实现先检验 polygon 是否覆盖整个参数域并返回克隆，方便在裁剪流程中插桩。  
+   - 未来版本会返回被裁剪的多个 `BsplineSurface`，或改写为 `ClipResult`（包含参数环 + 采样网格）。  
+   - 此接口为 Stage 2.3 环节的入口，后续可添加 `clip_by_loop` 变种、支持带洞多边形与孔洞环的拓扑分类。
+
+5. **测试与基线**  
+   - 基于 `tests/fixtures` 记录 B-Spline 面裁剪之后的网格或基线（例如 `brep_rotated_boolean.json` 已包含面拓扑信息）。  
+   - `test_plane_cylinder_intersection_end_to_end` 以及 `thickened_conical_difference` 等案例已有多面组合测试，可直接复用 `FaceIntersectionLoop` 进行 B-Spline validation。
+
 ---
 
 如需扩展到 NURBS / 复杂拓扑，再进一步引入：  

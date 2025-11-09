@@ -247,6 +247,12 @@ pub enum BsplineError {
         /// 结束参数。
         end: f64,
     },
+    /// 裁剪多边形需要至少 3 个点。
+    #[error("clip polygon must contain at least 3 points")]
+    InvalidClipPolygon,
+    /// 裁剪当前暂不支持（例如多边形未覆盖整个参数域）。
+    #[error("clip polygon is not yet supported for the provided domain")]
+    ClipNotSupported,
     /// 参数超出定义域。
     #[error("parameter {parameter} outside domain [{min}, {max}]")]
     ParameterOutOfRange {
@@ -1662,6 +1668,37 @@ impl BsplineSurface {
             self.periodic_u,
             self.periodic_v,
         )
+    }
+
+    /// 通过参数多边形裁剪曲面。
+    ///
+    /// 当前原型仅在参数多边形完全覆盖曲面域时返回曲面克隆；其他情况返回 `None`，
+    /// 表示采样/精准裁剪支持尚未完成（参考 `docs/boolean_mvp.md` 中的设计）。
+    pub fn clip_by_polygon(&self, polygon: &[Point2]) -> Result<Option<Self>, BsplineError> {
+        if polygon.len() < 3 {
+            return Err(BsplineError::InvalidClipPolygon);
+        }
+        let mut min_u = f64::INFINITY;
+        let mut max_u = f64::NEG_INFINITY;
+        let mut min_v = f64::INFINITY;
+        let mut max_v = f64::NEG_INFINITY;
+        for uv in polygon {
+            if uv.x.is_nan() || uv.y.is_nan() {
+                return Err(BsplineError::ClipNotSupported);
+            }
+            min_u = min_u.min(uv.x);
+            max_u = max_u.max(uv.x);
+            min_v = min_v.min(uv.y);
+            max_v = max_v.max(uv.y);
+        }
+        let u_range = self.u_range();
+        let v_range = self.v_range();
+        let covers_u = min_u <= u_range.min + EPS && max_u >= u_range.max - EPS;
+        let covers_v = min_v <= v_range.min + EPS && max_v >= v_range.max - EPS;
+        if covers_u && covers_v {
+            return Ok(Some(self.clone()));
+        }
+        Ok(None)
     }
 
     /// 对控制网施加线性变换与平移。

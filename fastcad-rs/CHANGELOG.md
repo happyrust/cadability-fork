@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BsplineCurve::interpolate_points() 现能为闭合点集生成周期曲线（`closed=true`），返回的曲线在参数域两端值及导数一致
 - BsplineCurve::derivative() 可计算任意阶导数（包括高于二阶），同时保持有理曲线和周期曲线的鲁棒性
 - BsplineSurface::evaluate()/derivatives() 完全支持 `periodic_u`/`periodic_v` 的 wrap 行为，新增多方向边界回归测试确保点/导数在任意周期参数上保持一致
+- BsplineSurface::clip_by_polygon() - 原型裁剪接口，先在参数域全覆盖时返回原曲面，后续扩展到基于参数环的局部采样/牛顿求交（设计记录在 `docs/boolean_mvp.md` 第 6 节）
 - CylindricalSurface::offset() - 基于半径调整的圆柱偏移曲面
 - ConicalSurface::offset() - 依据法向偏移的圆锥曲面
 - nurbs_editing.rs 中新增拆分、裁剪、变换、闭合插值与导数场景测试，覆盖无权重与有权重曲线
@@ -66,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Documentation
 - 新增根目录 `ARCHITECTURE.md`，总结 .NET 与 Rust 双栈架构，并在 `docs/` 中补充布尔算法 MVP、移植对照表与流程图文档，便于后续重构追踪
 - 新增 `docs/ffi_usage.md`，说明 FFI 状态码、缓冲释放策略与示例调用
+- 更新 `docs/boolean_mvp.md`，首次记录 B-Spline 曲面裁剪策略（参数环、采样 vs 精确、`BsplineSurface::clip_by_polygon` 原型）
 
 ## [0.1.0] - 2025-02-14
 
