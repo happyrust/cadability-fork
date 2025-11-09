@@ -2598,8 +2598,43 @@ impl FaceProjection {
                 })
             }
             FaceSurface::Bspline(surface) => {
-                let _ = surface;
-                None
+                let loops = shell.face_loops_indices(face, tol.distance);
+                let mut uv_loops = Vec::new();
+                for indices in &loops.outlines {
+                    if let Some(points) = project_loop_parametric(
+                        shell,
+                        &FaceSurface::Bspline(surface.clone()),
+                        indices,
+                        tol.distance,
+                    ) {
+                        uv_loops.push(FaceLoop2D {
+                            points,
+                            is_hole: false,
+                        });
+                    }
+                }
+                for indices in &loops.holes {
+                    if let Some(mut points) = project_loop_parametric(
+                        shell,
+                        &FaceSurface::Bspline(surface.clone()),
+                        indices,
+                        tol.distance,
+                    ) {
+                        points.reverse();
+                        uv_loops.push(FaceLoop2D {
+                            points,
+                            is_hole: true,
+                        });
+                    }
+                }
+                if uv_loops.is_empty() {
+                    None
+                } else {
+                    Some(Self {
+                        surface: FaceSurface::Bspline(surface.clone()),
+                        loops: uv_loops,
+                    })
+                }
             }
             FaceSurface::Cylindrical(cylinder) => {
                 let vertex_loops = collect_face_vertex_loops(shell, face);
@@ -3586,6 +3621,34 @@ fn project_loop(
         return None;
     }
     Some(points)
+}
+
+fn project_loop_parametric(
+    shell: &Shell,
+    surface: &FaceSurface,
+    indices: &[usize],
+    tol: f64,
+) -> Option<Vec<Point2>> {
+    if indices.len() < 3 {
+        return None;
+    }
+    let mut uv_loop = Vec::with_capacity(indices.len());
+    let mut hint = None;
+    for &idx in indices {
+        let position = shell.vertices()[idx].position();
+        if let Some(uv) = project_point_to_surface_uv(surface, position, tol, hint) {
+            hint = Some(uv);
+            uv_loop.push(uv);
+        } else {
+            return None;
+        }
+    }
+    dedup_uv_loop(&mut uv_loop, tol);
+    simplify_collinear(&mut uv_loop, tol);
+    if uv_loop.len() < 3 {
+        return None;
+    }
+    Some(uv_loop)
 }
 
 fn points_close(a: Point2, b: Point2, tol: f64) -> bool {

@@ -5,10 +5,33 @@ use fastcad_core::brep::{Shell, Solid};
 use fastcad_core::{
     geometry::plane::PlaneSurface,
     math::{Matrix3, Point3, Vector3},
-    mesh::solid_to_trimesh,
+    mesh::{face_to_trimesh, mesh_from_trimesh, normals_from_trimesh, TriMesh},
     tolerance::Tolerance,
 };
 use serde::Deserialize;
+use std::collections::BTreeMap;
+
+#[derive(Component)]
+struct FixtureTag {
+    name: String,
+}
+
+#[derive(Component)]
+struct FixtureToggleButton {
+    name: String,
+}
+
+#[derive(Component)]
+struct NormalHelper;
+
+#[derive(Component)]
+struct NormalsToggleButton;
+
+#[derive(Resource, Default)]
+struct ViewerState {
+    visibility: BTreeMap<String, bool>,
+    show_normals: bool,
+}
 
 fn main() {
     App::new()
@@ -19,7 +42,12 @@ fn main() {
             }),
             ..default()
         }))
+        .insert_resource(ViewerState::default())
         .add_systems(Startup, setup)
+        .add_systems(Update, update_fixture_visibility)
+        .add_systems(Update, fixture_button_system)
+        .add_systems(Update, normals_toggle_system)
+        .add_systems(Update, update_normal_visibility)
         .run();
 }
 
@@ -27,6 +55,7 @@ fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut viewer_state: ResMut<ViewerState>,
 ) {
     commands.spawn((
         Camera3d::default(),
@@ -42,28 +71,129 @@ fn setup(
         Transform::from_xyz(4.0, 8.0, 4.0),
     ));
 
-    for (solid, color) in demo_solids() {
-        let mesh = solid_to_mesh(&solid);
-        let mesh_handle = meshes.add(mesh);
-        let material_handle = materials.add(StandardMaterial {
-            base_color: color,
-            metallic: 0.1,
-            perceptual_roughness: 0.5,
-            reflectance: 0.1,
-            ..default()
-        });
-        commands.spawn((
-            Mesh3d(mesh_handle),
-            MeshMaterial3d(material_handle),
-            Transform::default(),
-        ));
+    let tol = Tolerance::default();
+    let mut fixture_names = Vec::new();
+    for (solid, _color, fixture_name) in demo_solids() {
+        for shell in solid.shells() {
+            for (face_handle, face) in shell.faces() {
+                if let Some(tri_mesh) = face_to_trimesh(shell, face_handle, tol) {
+                    let mesh = mesh_from_trimesh(&tri_mesh);
+                    let normals_mesh = normals_from_trimesh(&tri_mesh);
+                    let mesh_handle = meshes.add(mesh);
+                    let normals_handle = meshes.add(normals_mesh);
+
+                    let material_handle = materials.add(StandardMaterial {
+                        base_color: color_for_surface(face.surface()),
+                        metallic: 0.1,
+                        perceptual_roughness: 0.6,
+                        reflectance: 0.2,
+                        ..default()
+                    });
+
+                    let mut mesh_entity = commands.spawn((
+                        Mesh3d(mesh_handle),
+                        MeshMaterial3d(material_handle),
+                        Transform::default(),
+                        Visibility::VISIBLE,
+                    ));
+                    let mut normals_entity = commands.spawn((
+                        Mesh3d(normals_handle),
+                        MeshMaterial3d(StandardMaterial {
+                            base_color: Color::YELLOW,
+                            emissive: Color::YELLOW,
+                            unlit: true,
+                            ..default()
+                        }),
+                        Transform::default(),
+                        Visibility::VISIBLE,
+                        NormalHelper,
+                    ));
+
+                    if let Some(name) = fixture_name.clone() {
+                        mesh_entity.insert(FixtureTag(name.clone()));
+                        normals_entity.insert(FixtureTag(name.clone()));
+                        viewer_state.visibility.entry(name.clone()).or_insert(true);
+                        if !fixture_names.contains(&name) {
+                            fixture_names.push(name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !fixture_names.is_empty() {
+        commands
+            .spawn(NodeBundle {
+                style: Style {
+                    position_type: PositionType::Absolute,
+                    position: UiRect {
+                        top: Val::Px(10.0),
+                        right: Val::Px(10.0),
+                        ..default()
+                    },
+                    flex_direction: FlexDirection::Column,
+                    gap: Val::Px(5.0),
+                    ..default()
+                },
+                background_color: Color::NONE.into(),
+                ..default()
+            })
+            .with_children(|parent| {
+                for name in fixture_names {
+                    parent
+                        .spawn((
+                            ButtonBundle {
+                                style: Style {
+                                    size: Size::new(Val::Px(220.0), Val::Px(32.0)),
+                                    justify_content: JustifyContent::Center,
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                },
+                                background_color: Color::GRAY.into(),
+                                ..default()
+                            },
+                            FixtureToggleButton { name: name.clone() },
+                        ))
+                        .with_children(|btn| {
+                            btn.spawn(TextBundle::from_section(
+                                name.clone(),
+                                TextStyle {
+                                    font_size: 16.0,
+                                    color: Color::WHITE,
+                                    ..default()
+                                },
+                            ));
+                            });
+                }
+                parent
+                    .spawn((
+                        ButtonBundle {
+                            style: Style {
+                                size: Size::new(Val::Px(220.0), Val::Px(32.0)),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            background_color: Color::GRAY.into(),
+                            ..default()
+                        },
+                        NormalsToggleButton,
+                    ))
+                    .with_children(|btn| {
+                        btn.spawn(TextBundle::from_section(
+                            "Normals",
+                            TextStyle {
+                                font_size: 16.0,
+                                color: Color::WHITE,
+                                ..default()
+                            },
+                        ));
+                    });
+            });
     }
 }
-
-fn solid_to_mesh(solid: &Solid) -> Mesh {
-    let tol = Tolerance::default();
-    let tri_mesh = solid_to_trimesh(solid, tol);
-
+fn mesh_from_trimesh(tri_mesh: &TriMesh) -> Mesh {
     let positions: Vec<[f32; 3]> = tri_mesh
         .positions
         .iter()
@@ -82,10 +212,7 @@ fn solid_to_mesh(solid: &Solid) -> Mesh {
         .flat_map(|tri| tri.iter().map(|idx| *idx as u32))
         .collect();
 
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    );
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(
@@ -96,7 +223,30 @@ fn solid_to_mesh(solid: &Solid) -> Mesh {
     mesh
 }
 
-fn demo_solids() -> Vec<(Solid, Color)> {
+fn normals_from_trimesh(tri_mesh: &TriMesh) -> Mesh {
+    let mut positions = Vec::with_capacity(tri_mesh.positions.len() * 2);
+    let mut indices = Vec::with_capacity(tri_mesh.positions.len() * 2);
+    let scale = 0.2;
+    for (idx, (pos, norm)) in tri_mesh
+        .positions
+        .iter()
+        .zip(tri_mesh.normals.iter())
+        .enumerate()
+    {
+        let start = idx * 2;
+        positions.push([pos.x as f32, pos.y as f32, pos.z as f32]);
+        let tip = pos + (*norm * scale);
+        positions.push([tip.x as f32, tip.y as f32, tip.z as f32]);
+        indices.push(start as u32);
+        indices.push((start + 1) as u32);
+    }
+    let mut mesh = Mesh::new(PrimitiveTopology::LineList, RenderAssetUsages::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.set_indices(Some(Indices::U32(indices)));
+    mesh
+}
+
+fn demo_solids() -> Vec<(Solid, Color, Option<String>)> {
     let base = Solid::axis_aligned_box(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 2.0))
         .expect("build base box");
     let mut rotated = base.clone();
@@ -111,13 +261,96 @@ fn demo_solids() -> Vec<(Solid, Color)> {
     );
 
     let mut solids = vec![
-        (base, Color::srgb(0.2, 0.7, 1.0)),
-        (rotated, Color::srgb(0.8, 0.4, 0.2)),
-        (tilted, Color::srgb(0.5, 0.9, 0.4)),
+        (base, Color::srgb(0.2, 0.7, 1.0), None),
+        (rotated, Color::srgb(0.8, 0.4, 0.2), None),
+        (tilted, Color::srgb(0.5, 0.9, 0.4), None),
     ];
 
     solids.extend(load_fixture_solids());
     solids
+}
+
+fn load_fixture_solids() -> Vec<(Solid, Color, Option<String>)> {
+    load_fixture("brep_rotated_boolean.json")
+        .into_iter()
+        .chain(load_fixture("brep_hole_boolean.json").into_iter())
+        .collect()
+}
+
+fn load_fixture(file_name: &str) -> Vec<(Solid, Color, Option<String>)> {
+    let data = include_str!(concat!("../../../tests/fixtures/", file_name));
+    let fixture: BrepFixture = serde_json::from_str(data).expect("parse brep fixture");
+    fixture
+        .solids
+        .into_iter()
+        .filter_map(|definition| {
+            let solid = solid_from_fixture(&definition)?;
+            let color = color_from_name(&definition.name);
+            Some((solid, color, Some(definition.name)))
+        })
+        .collect()
+}
+
+fn fixture_button_system(
+    mut interaction_query: Query<
+        (&FixtureToggleButton, &Interaction, &mut BackgroundColor),
+        (Changed<Interaction>, With<Button>),
+    >,
+    mut viewer_state: ResMut<ViewerState>,
+) {
+    for (tag, interaction, mut color) in interaction_query.iter_mut() {
+        if matches!(*interaction, Interaction::Clicked) {
+            let entry = viewer_state
+                .visibility
+                .entry(tag.name.clone())
+                .or_insert(true);
+            *entry = !*entry;
+            *color = if *entry {
+                Color::GREEN.into()
+            } else {
+                Color::GRAY.into()
+            };
+        }
+    }
+}
+
+fn normals_toggle_system(
+    mut interaction_query: Query<
+        (&NormalsToggleButton, &Interaction, &mut BackgroundColor),
+        (Changed<Interaction>, With<Button>),
+    >,
+    mut viewer_state: ResMut<ViewerState>,
+) {
+    for (_tag, interaction, mut color) in interaction_query.iter_mut() {
+        if matches!(*interaction, Interaction::Clicked) {
+            viewer_state.show_normals = !viewer_state.show_normals;
+            *color = if viewer_state.show_normals {
+                Color::GREEN.into()
+            } else {
+                Color::GRAY.into()
+            };
+        }
+    }
+}
+
+fn update_fixture_visibility(
+    viewer_state: Res<ViewerState>,
+    mut query: Query<(&FixtureTag, &mut Visibility)>,
+) {
+    for (tag, mut visibility) in query.iter_mut() {
+        if let Some(show) = viewer_state.visibility.get(&tag.name) {
+            visibility.is_visible = *show;
+        }
+    }
+}
+
+fn update_normal_visibility(
+    viewer_state: Res<ViewerState>,
+    mut query: Query<&mut Visibility, With<NormalHelper>>,
+) {
+    for mut visibility in query.iter_mut() {
+        visibility.is_visible = viewer_state.show_normals;
+    }
 }
 
 fn load_fixture_solids() -> Vec<(Solid, Color)> {

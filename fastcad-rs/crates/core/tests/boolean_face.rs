@@ -8,13 +8,21 @@ use fastcad_core::{
         FaceClipMode, FaceProjection,
     },
     geometry::{
-        conical::ConicalSurface, cylindrical::CylindricalSurface, line::Line, plane::PlaneSurface,
+        bspline::{BsplineSurface, KnotVector},
+        conical::ConicalSurface,
+        cylindrical::CylindricalSurface,
+        line::Line,
+        plane::PlaneSurface,
     },
     math::{Point2, Point3, Vector3},
     tolerance::Tolerance,
     FaceHandle, FaceSurface, Shell, Solid,
 };
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_3};
+
+fn spline_knots(values: &[f64], mults: &[usize]) -> KnotVector {
+    KnotVector::new(values.to_vec(), mults.to_vec()).expect("有效 knot 向量")
+}
 
 fn find_face_with_normal(shell: &Shell, normal: Vector3) -> FaceHandle {
     for (handle, face) in shell.faces() {
@@ -69,6 +77,41 @@ fn face_projection_from_box_top_face() {
     for (a, b) in projected_again.iter().zip(expected_sorted.iter()) {
         assert!((*a - *b).length() <= 1e-9, "reprojection mismatch");
     }
+}
+
+#[test]
+fn face_projection_bspline_surface_loops() {
+    let tol = Tolerance::default();
+    let mut shell = Shell::new();
+    let pts = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(1.0, 1.0, 0.0),
+        Point3::new(0.0, 1.0, 0.0),
+    ];
+    let handles: Vec<_> = pts.iter().map(|p| shell.add_vertex(*p)).collect();
+    let knots = spline_knots(&[0.0, 1.0], &[2, 2]);
+    let surface = BsplineSurface::new(
+        pts.to_vec(),
+        2,
+        2,
+        None,
+        knots.clone(),
+        knots.clone(),
+        1,
+        1,
+        false,
+        false,
+    )
+    .expect("create bspline surface");
+    let face = shell
+        .add_face_with_surface(&handles, FaceSurface::Bspline(surface))
+        .expect("add bspline face");
+    let projection = FaceProjection::from_face(&shell, face, tol).expect("projection");
+    assert_eq!(projection.loops.len(), 1);
+    let loop0 = &projection.loops[0];
+    assert!(!loop0.is_hole);
+    assert_eq!(loop0.points.len(), 4);
 }
 
 #[test]

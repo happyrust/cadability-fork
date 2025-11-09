@@ -56,6 +56,7 @@
 1. **参数域环集合**  
    - `FaceIntersectionDetail` 提供 3D 交线段；结合 `FaceProjection` 将交线投影到面局部 UV 域，得到参数化环集合（`FaceLoop2D`/`FaceIntersectionLoop`）。  
    - 对于 B-Spline 面，这些环可视为裁剪多边形（或多个环/孔）的参数路径。
+   - `FaceProjection::from_face` 已拓展到 B-Spline 曲面（借助 `project_loop_parametric`），可直接为裁剪流程提供参数多边形。
 
 2. **裁剪策略：采样 vs 精确**  
    - **采样**：在 UV 域上按分辨率采样点、判断是否位于多边形内部（使用 `point_in_polygon_2d`），有效构建网格化顶点并重构面片，可快速恢复拓扑。  

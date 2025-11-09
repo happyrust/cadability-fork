@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - boolean_union 现在会基于包围盒去重（dedup_solids_by_bbox），避免 plane-split 组合差集/交集时产生重复碎片
 - create_plane_faces_from_loops / create_curved_faces_from_loops 现在会对重复的环签名去重，避免 plane-split 在同一平面生成重复碎片
 - tests/general_boolean.rs::test_plane_cylinder_intersection_end_to_end - 新增平面×圆柱交线端到端回归，分别检验平行轴线与倾斜面 (椭圆+圆) 场景，并引入 `tests/fixtures/plane_cylinder_intersection.json` 作为期望线段数量基线
+- fastcad-viewer - 现在加载 `brep_rotated_boolean.json` 与 `brep_hole_boolean.json`，按面类型着色、通过右上角按钮控制 Fixture 显隐，并提供法向可视化开关
 - tests/general_boolean.rs::thickened_conical_difference - 新增平面差圆锥回归，验证 `subtract_polyhedral` 在圆锥壳裁剪上的片段计数与基线 `tests/fixtures/conical_shell_difference.json`
 - .github/workflows/fastcad-rs.yml - 基于 GitHub Actions 的 nightly CI，执行 `cargo fmt` 与 `cargo test`
 - docs/dotnet_integration_contract.md - 定义 Rust ↔ .NET 的 FFI 契约草案
@@ -46,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BsplineCurve::derivative() 可计算任意阶导数（包括高于二阶），同时保持有理曲线和周期曲线的鲁棒性
 - BsplineSurface::evaluate()/derivatives() 完全支持 `periodic_u`/`periodic_v` 的 wrap 行为，新增多方向边界回归测试确保点/导数在任意周期参数上保持一致
 - BsplineSurface::clip_by_polygon() - 原型裁剪接口，先在参数域全覆盖时返回原曲面，后续扩展到基于参数环的局部采样/牛顿求交（设计记录在 `docs/boolean_mvp.md` 第 6 节）
+- FaceProjection::from_face 现在兼容 B-Spline 表面，借助参数化投影获取 UV 环（`project_loop_parametric`）供裁剪/面拆分重用
 - CylindricalSurface::offset() - 基于半径调整的圆柱偏移曲面
 - ConicalSurface::offset() - 依据法向偏移的圆锥曲面
 - nurbs_editing.rs 中新增拆分、裁剪、变换、闭合插值与导数场景测试，覆盖无权重与有权重曲线

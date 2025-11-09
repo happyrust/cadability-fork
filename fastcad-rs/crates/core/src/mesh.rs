@@ -1,7 +1,7 @@
 //! 基于 B-Rep 的三角化与 OBJ 导出工具。
 
 use crate::{
-    brep::{Shell, Solid},
+    brep::{FaceHandle, Shell, Solid},
     math::{normalize_or_zero, Point3, Vector3},
     tolerance::Tolerance,
 };
@@ -124,6 +124,80 @@ pub fn shell_to_trimesh(shell: &Shell, tol: Tolerance) -> TriMesh {
         normals,
         indices: triangles,
     }
+}
+
+pub fn face_to_trimesh(shell: &Shell, face: FaceHandle, tol: Tolerance) -> Option<TriMesh> {
+    let face_ref = shell.face(face);
+    let plane = face_ref.surface().plane()?;
+    let loops = shell.face_loops_indices(face, tol.distance);
+
+    if loops.outlines.is_empty() {
+        return None;
+    }
+
+    let mut coords = Vec::new();
+    let mut index_map = Vec::new();
+    let mut hole_indices = Vec::new();
+    let mut vertex_count = 0usize;
+    let positions: Vec<Point3> = shell.vertices().iter().map(|v| v.position()).collect();
+
+    for outline in &loops.outlines {
+        if outline.len() < 3 {
+            continue;
+        }
+        for &idx in outline {
+            let uv = plane.to_local(positions[idx]);
+            coords.push(uv.x);
+            coords.push(uv.y);
+            index_map.push(idx);
+            vertex_count += 1;
+        }
+    }
+
+    for hole in &loops.holes {
+        if hole.len() < 3 {
+            continue;
+        }
+        hole_indices.push(vertex_count);
+        for &idx in hole.iter().rev() {
+            let uv = plane.to_local(positions[idx]);
+            coords.push(uv.x);
+            coords.push(uv.y);
+            index_map.push(idx);
+            vertex_count += 1;
+        }
+    }
+
+    if vertex_count < 3 {
+        return None;
+    }
+
+    let earcut_indices = earcut(&coords, &hole_indices, 2).ok()?;
+    if earcut_indices.len() < 3 {
+        return None;
+    }
+
+    let mut normals = vec![Vector3::ZERO; positions.len()];
+    let mut triangles = Vec::new();
+    for tri in earcut_indices.chunks(3) {
+        let mapped = [index_map[tri[0]], index_map[tri[1]], index_map[tri[2]]];
+        let p0 = positions[mapped[0]];
+        let p1 = positions[mapped[1]];
+        let p2 = positions[mapped[2]];
+        let normal = (p1 - p0).cross(p2 - p0);
+        normals[mapped[0]] += normal;
+        normals[mapped[1]] += normal;
+        normals[mapped[2]] += normal;
+        triangles.push(mapped);
+    }
+
+    let normals = normals.into_iter().map(|n| normalize_or_zero(n)).collect();
+
+    Some(TriMesh {
+        positions,
+        normals,
+        indices: triangles,
+    })
 }
 
 /// 将 `Solid` 中全部壳体转换为单一三角网格。

@@ -40,7 +40,7 @@
 #### 2.3 B-Spline 曲面裁剪管线设计
 - [x] 设计 B-Spline 面的裁剪策略 (采样 vs 精确求交)，并规划基于参数环的流程
 - [x] 原型实现 `BsplineSurface::clip_by_polygon`（先行支持同域多边形）
-- [ ] 扩展角度裁剪策略到参数化环集合
+- [x] 扩展角度裁剪策略到参数化环集合（FaceProjection 已为 Bspline 面提供参数环）
 - [x] 文档记录设计决策到 `docs/boolean_mvp.md`
 
 **验收**: 通用布尔运算支持圆柱/圆锥/B-Spline 面的稳定裁剪
@@ -50,12 +50,12 @@
 ### 3. Bevy Viewer 调试增强 (中优先级)
 **目标**: 提升可视化调试能力
 
-- [ ] 加载 `brep_rotated_boolean.json`、`brep_hole_boolean.json` 基线
-- [ ] 实现按面类型着色 (平面/圆柱/圆锥/NURBS)
-- [ ] 添加显隐切换 UI (egui 控件)
-- [ ] 渲染法向向量可视化
-- [ ] 渲染 UV 网格参数线
-- [ ] 添加相机快速定位到选中面
+ - [x] 加载 `brep_rotated_boolean.json`、`brep_hole_boolean.json` 基线并在 Viewer 中展示
+ - [x] 实现按面类型着色 (平面/圆柱/圆锥/NURBS)
+ - [x] 添加显隐切换 UI（右上角按钮控制各 Fixture）
+ - [x] 渲染法向向量可视化 + UI 切换
+ - [ ] 渲染 UV 网格参数线
+ - [ ] 添加相机快速定位到选中面
 
 **验收**: 可在 Viewer 中对比 Rust 与 C# 布尔结果，直观观察差异
 
