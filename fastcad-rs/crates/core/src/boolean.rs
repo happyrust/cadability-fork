@@ -1615,12 +1615,7 @@ fn intersect_line_with_cylindrical_face(
             continue;
         }
         if let Some(uv) = project_point_to_cylinder(cylinder, point, tol_value) {
-            let inside = uv_inside_projection(&projection, uv, tol_value);
-            println!(
-                "candidate uv {:?}, inside={}, point {:?}",
-                uv, inside, point
-            );
-            if inside {
+            if uv_inside_projection(&projection, uv, tol_value) {
                 push_unique_point(&mut result, point, tol_value);
             }
         }
@@ -1811,6 +1806,15 @@ fn uv_inside_projection(projection: &FaceProjection, uv: Point2, tol: f64) -> bo
         let mut inside_outer = false;
         let mut inside_hole = false;
         for loop_data in &projection.loops {
+            if point_on_polygon_edges(&loop_data.points, test_uv, eval_tol) {
+                if loop_data.is_hole {
+                    inside_hole = true;
+                    break;
+                } else {
+                    inside_outer = true;
+                    continue;
+                }
+            }
             if point_in_polygon(&loop_data.points, test_uv, eval_tol) {
                 if loop_data.is_hole {
                     inside_hole = true;
@@ -1868,6 +1872,39 @@ fn collect_edge_face_intersections(
         process_loop(indices);
     }
     points
+}
+
+fn point_on_polygon_edges(polygon: &[Point2], point: Point2, tol: f64) -> bool {
+    if polygon.is_empty() {
+        return false;
+    }
+    let mut prev = *polygon.last().unwrap();
+    for &curr in polygon {
+        if point_on_segment(prev, curr, point, tol) {
+            return true;
+        }
+        prev = curr;
+    }
+    false
+}
+
+fn point_on_segment(start: Point2, end: Point2, point: Point2, tol: f64) -> bool {
+    let seg = Point2::new(end.x - start.x, end.y - start.y);
+    let seg_len_sq = seg.x * seg.x + seg.y * seg.y;
+    if seg_len_sq <= tol * tol {
+        let dx = point.x - start.x;
+        let dy = point.y - start.y;
+        return dx * dx + dy * dy <= tol * tol;
+    }
+    let t = ((point.x - start.x) * seg.x + (point.y - start.y) * seg.y) / seg_len_sq;
+    if t < -tol || t > 1.0 + tol {
+        return false;
+    }
+    let clamped = t.clamp(0.0, 1.0);
+    let closest = Point2::new(start.x + seg.x * clamped, start.y + seg.y * clamped);
+    let dx = point.x - closest.x;
+    let dy = point.y - closest.y;
+    dx * dx + dy * dy <= tol * tol
 }
 
 fn segments_from_points(points: &[Point3], tol: f64) -> Vec<(Point3, Point3)> {
@@ -2590,10 +2627,6 @@ impl FaceProjection {
                         if is_hole {
                             pts.reverse();
                         }
-                        println!(
-                            "cyl projection loop: area={:?}, is_hole={}, points={:?}",
-                            area, is_hole, pts
-                        );
                         all_loops.push(FaceLoop2D {
                             points: pts,
                             is_hole,
@@ -2634,10 +2667,6 @@ impl FaceProjection {
                         if is_hole {
                             pts.reverse();
                         }
-                        println!(
-                            "cone projection loop: area={:?}, is_hole={}, points={:?}",
-                            area, is_hole, pts
-                        );
                         all_loops.push(FaceLoop2D {
                             points: pts,
                             is_hole,
@@ -2758,6 +2787,8 @@ pub fn create_plane_faces_from_loops(
     let mut faces = Vec::new();
     let mut current_outer: Option<Vec<VertexHandle>> = None;
     let mut current_holes: Vec<Vec<VertexHandle>> = Vec::new();
+    let mut outer_signatures = HashSet::new();
+    let mut hole_signatures = HashSet::new();
     let mut vertex_handles: Vec<(Point3, VertexHandle)> = existing_vertices
         .map(|entries| entries.to_vec())
         .unwrap_or_default();
@@ -2777,6 +2808,7 @@ pub fn create_plane_faces_from_loops(
         if points.len() < 4 {
             continue;
         }
+        let signature = loop_signature(points, tol);
         let mut handles = Vec::new();
         for pt in points.iter().take(points.len() - 1) {
             let handle = get_handle(*pt, shell);
@@ -2786,8 +2818,14 @@ pub fn create_plane_faces_from_loops(
             continue;
         }
         if *is_hole {
+            if !hole_signatures.insert(signature) {
+                continue;
+            }
             current_holes.push(handles);
         } else {
+            if !outer_signatures.insert(signature) {
+                continue;
+            }
             if let Some(outer) = current_outer.take() {
                 let face = shell.add_face_with_loops(&outer, &current_holes, plane)?;
                 faces.push(face);
@@ -2813,6 +2851,7 @@ fn create_curved_faces_from_loops(
     existing_vertices: Option<&[(Point3, VertexHandle)]>,
 ) -> Result<Vec<FaceHandle>, KernelError> {
     let mut faces = Vec::new();
+    let mut outer_signatures = HashSet::new();
     let mut vertex_handles: Vec<(Point3, VertexHandle)> = existing_vertices
         .map(|entries| entries.to_vec())
         .unwrap_or_default();
@@ -2833,6 +2872,10 @@ fn create_curved_faces_from_loops(
             continue;
         }
         if points.len() < 4 {
+            continue;
+        }
+        let signature = loop_signature(points, tol);
+        if !outer_signatures.insert(signature) {
             continue;
         }
         let mut handles = Vec::new();
@@ -3470,10 +3513,6 @@ fn collect_face_vertex_loops(shell: &Shell, face_handle: FaceHandle) -> Vec<Vec<
             }
         }
         if !vertices.is_empty() {
-            println!(
-                "collect_face_vertex_loops: face {:?} loop {:?}",
-                face_handle, vertices
-            );
             loops.push(vertices);
         }
     }
@@ -4172,6 +4211,17 @@ fn bounding_boxes_close(
     tol: f64,
 ) -> bool {
     (min_a - min_b).length() <= tol * 5.0 && (max_a - max_b).length() <= tol * 5.0
+}
+
+fn loop_signature(points: &[Point3], tol: f64) -> Vec<i64> {
+    let scale = 1.0 / tol.max(1e-6);
+    let mut signature = Vec::with_capacity(points.len() * 3);
+    for pt in points {
+        signature.push((pt.x * scale).round() as i64);
+        signature.push((pt.y * scale).round() as i64);
+        signature.push((pt.z * scale).round() as i64);
+    }
+    signature
 }
 
 /// 通用差集运算。
