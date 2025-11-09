@@ -893,7 +893,7 @@ pub fn collect_plane_face_intersections(
             }
         }
     }
-    results
+    dedup_intersection_pairs(results, tol.distance)
 }
 
 fn collect_plane_split_requests(
@@ -4631,6 +4631,58 @@ fn dedup_face_loops(loops: &mut Vec<FaceIntersectionLoop>, tol: f64) {
         let signature = normalized_loop_signature(&loop_info.points, tol);
         seen.insert((signature, loop_info.is_hole))
     });
+}
+
+fn loops_signature(loops: &[FaceIntersectionLoop], tol: f64) -> Vec<i64> {
+    let mut signatures: Vec<Vec<i64>> = loops
+        .iter()
+        .filter_map(|loop_info| {
+            let mut sig = normalized_loop_signature(&loop_info.points, tol);
+            if sig.is_empty() {
+                return None;
+            }
+            sig.push(loop_info.is_hole as i64);
+            Some(sig)
+        })
+        .collect();
+    signatures.sort();
+    signatures.into_iter().flatten().collect()
+}
+
+fn intersection_detail_signature(detail: &FaceIntersectionDetail, tol: f64) -> Vec<i64> {
+    let mut signature = Vec::new();
+    signature.push(0);
+    signature.extend(loops_signature(&detail.loops_on_face_a, tol));
+    signature.push(1);
+    signature.extend(loops_signature(&detail.loops_on_face_b, tol));
+    signature.push(2);
+    let scale = 1.0 / tol.max(1e-9);
+    signature.extend(detail.segments.iter().flat_map(|(start, end)| {
+        let mut sig = Vec::with_capacity(6);
+        sig.push((start.x * scale).round() as i64);
+        sig.push((start.y * scale).round() as i64);
+        sig.push((start.z * scale).round() as i64);
+        sig.push((end.x * scale).round() as i64);
+        sig.push((end.y * scale).round() as i64);
+        sig.push((end.z * scale).round() as i64);
+        sig
+    }));
+    signature
+}
+
+fn dedup_intersection_pairs(
+    pairs: Vec<FaceIntersectionPair>,
+    tol: f64,
+) -> Vec<FaceIntersectionPair> {
+    let mut seen: HashSet<(FaceHandle, FaceHandle, Vec<i64>)> = HashSet::new();
+    let mut filtered = Vec::new();
+    for pair in pairs {
+        let signature = intersection_detail_signature(&pair.detail, tol);
+        if seen.insert((pair.face_a, pair.face_b, signature)) {
+            filtered.push(pair);
+        }
+    }
+    filtered
 }
 
 /// 通用差集运算。
