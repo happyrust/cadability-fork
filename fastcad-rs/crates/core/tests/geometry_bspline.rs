@@ -159,6 +159,26 @@ fn periodic_bspline_interpolation_closes_loop() {
 }
 
 #[test]
+fn bspline_third_derivative_matches_difference() {
+    let points = vec![
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0, 2.0, 0.0),
+        Point3::new(2.0, 0.0, 0.0),
+        Point3::new(3.0, -1.0, 0.0),
+    ];
+    let curve = BsplineCurve::interpolate_points(&points, 3, false, true).expect("三次插值应成功");
+
+    let u = 0.5;
+    let eps = 1e-4;
+    let second_plus = curve.derivative(u + eps, 2);
+    let second_minus = curve.derivative(u - eps, 2);
+    let approx_third = (second_plus - second_minus) / (2.0 * eps);
+
+    let actual_third = curve.derivative(u, 3);
+    assert_vec3_close(actual_third, approx_third);
+}
+
+#[test]
 fn bilinear_surface_evaluation() {
     let knots = knot_vec(&[0.0, 1.0], &[2, 2]);
     let surface = BsplineSurface::new(

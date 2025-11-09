@@ -15,7 +15,7 @@
  - [x] 实现周期参数归一与 wrap 逻辑，支持周期曲线/曲面在 `[min,max]` 外的 evaluate/derivative，配套单元测试保证边界一致性
  - [x] 实现周期性曲线的平面偏移 (`planar_offset`)（通过控制点沿法向偏移并复用原始 knot/periodic flag）
  - [x] 实现周期性曲线的插值算法（`interpolate_points` 支持 `closed` 并返回周期曲线）
-- [ ] 实现高阶导数计算 (2阶及以上)
+ - [x] 实现高阶导数计算 (2阶及以上)
 - [ ] 实现周期性 B-spline 曲面的求值与导数
 - [ ] 添加单元测试验证周期性边界条件
 

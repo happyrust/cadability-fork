@@ -39,8 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BsplineCurve::interpolate_with_tangents() - 基于点与切向量的三次 Hermite 插值
 - BsplineCurve::derivative() - 支持计算至二阶导数，兼容 NURBS 曲线
 - BsplineCurve::planar_offset() - 在指定平面内生成偏移曲线
- - BsplineCurve::planar_offset() 现在也支持周期曲线，通过沿法向偏移控制点并复用原始 knot/periodic 属性保持闭合
- - BsplineCurve::interpolate_points() 现能为闭合点集生成周期曲线（`closed=true`），返回的曲线在参数域两端值及导数一致
+- BsplineCurve::planar_offset() 现在也支持周期曲线，通过沿法向偏移控制点并复用原始 knot/periodic 属性保持闭合
+- BsplineCurve::interpolate_points() 现能为闭合点集生成周期曲线（`closed=true`），返回的曲线在参数域两端值及导数一致
+- BsplineCurve::derivative() 可计算任意阶导数（包括高于二阶），同时保持有理曲线和周期曲线的鲁棒性
 - CylindricalSurface::offset() - 基于半径调整的圆柱偏移曲面
 - ConicalSurface::offset() - 依据法向偏移的圆锥曲面
 - nurbs_editing.rs 中新增拆分、裁剪、变换、闭合插值与导数场景测试，覆盖无权重与有权重曲线

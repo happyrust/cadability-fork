@@ -121,6 +121,18 @@ fn clamp_parameter(range: ParameterRange, mut parameter: f64) -> f64 {
     parameter
 }
 
+fn binomial(n: usize, k: usize) -> usize {
+    if k > n {
+        return 0;
+    }
+    let k = k.min(n - k);
+    let mut result = 1;
+    for i in 0..k {
+        result = result * (n - i) / (i + 1);
+    }
+    result
+}
+
 fn wrap_periodic_parameter(range: ParameterRange, parameter: f64) -> f64 {
     let length = range.max - range.min;
     if length <= PARAM_EPS {
@@ -1430,9 +1442,6 @@ impl ParametricCurve3D for BsplineCurve {
         if order == 0 {
             return Vector3::ZERO;
         }
-        if order > 2 {
-            todo!("higher order derivatives are not implemented yet");
-        }
         if self.degree < order {
             return Vector3::ZERO;
         }
@@ -1474,12 +1483,17 @@ impl ParametricCurve3D for BsplineCurve {
             if w0.abs() <= EPS {
                 return Vector3::ZERO;
             }
-            let c0 = vec_derivs[0] / w0;
-            if order == 1 {
-                return (vec_derivs[1] - c0 * w_derivs[1]) / w0;
+            let mut rational_derivs = vec![Vector3::ZERO; order + 1];
+            rational_derivs[0] = vec_derivs[0] / w0;
+            for k in 1..=order {
+                let mut numerator = vec_derivs[k];
+                for i in 1..=k {
+                    let coeff = binomial(k, i) as f64;
+                    numerator -= rational_derivs[k - i] * (coeff * w_derivs[i]);
+                }
+                rational_derivs[k] = numerator / w0;
             }
-            let c1 = (vec_derivs[1] - c0 * w_derivs[1]) / w0;
-            (vec_derivs[2] - c0 * w_derivs[2]) / w0 - 2.0 * c1 * (w_derivs[1] / w0)
+            rational_derivs[order]
         } else {
             let (nets, knot_levels) =
                 derivative_control_nets_vec3(&self.control_points, &knots, self.degree, order);
