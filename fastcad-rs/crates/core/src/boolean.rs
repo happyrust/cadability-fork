@@ -3232,6 +3232,7 @@ fn rebuild_shell_from_splits(
             mode: *mode,
         });
         entry.record.loops.extend(record.loops.clone());
+        dedup_face_loops(&mut entry.record.loops, tol.distance);
         if entry.record.projection.is_none() {
             entry.record.projection = record.projection.clone();
         }
@@ -3259,6 +3260,7 @@ fn rebuild_shell_from_splits(
                 );
                 if !refined.is_empty() {
                     entry.record.loops = refined;
+                    dedup_face_loops(&mut entry.record.loops, tol.distance);
                 }
             }
             let plane = match face.surface() {
