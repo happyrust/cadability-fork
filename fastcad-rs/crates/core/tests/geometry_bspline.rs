@@ -74,6 +74,71 @@ fn rational_quarter_circle_curve() {
 }
 
 #[test]
+fn periodic_bspline_curve_wraps_parameter() {
+    let knots = knot_vec(&[0.0, 1.0], &[3, 3]);
+    let curve = BsplineCurve::new(
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+        ],
+        None,
+        knots,
+        2,
+        true,
+    )
+    .expect("构造周期曲线");
+
+    let reference = curve.evaluate(0.25);
+    let wrapped_positive = curve.evaluate(1.25);
+    assert_abs_diff_eq!(wrapped_positive.x, reference.x, epsilon = 1e-9);
+    assert_abs_diff_eq!(wrapped_positive.y, reference.y, epsilon = 1e-9);
+
+    let reference_neg = curve.evaluate(0.75);
+    let wrapped_negative = curve.evaluate(-0.25);
+    assert_abs_diff_eq!(wrapped_negative.x, reference_neg.x, epsilon = 1e-9);
+    assert_abs_diff_eq!(wrapped_negative.y, reference_neg.y, epsilon = 1e-9);
+
+    let deriv_ref = curve.derivative(0.25, 1);
+    let deriv_wrapped = curve.derivative(1.25, 1);
+    assert_vec3_close(deriv_ref, deriv_wrapped);
+}
+
+#[test]
+fn periodic_bspline_surface_wraps_parameter() {
+    let knots = knot_vec(&[0.0, 1.0], &[2, 2]);
+    let surface = BsplineSurface::new(
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(1.0, 0.0, 1.0),
+            Point3::new(1.0, 1.0, 1.0),
+        ],
+        2,
+        2,
+        None,
+        knots.clone(),
+        knots,
+        1,
+        1,
+        true,
+        false,
+    )
+    .expect("构造周期曲面");
+
+    let reference = surface.evaluate(Point2::new(0.25, 0.5));
+    let wrapped = surface.evaluate(Point2::new(1.25, 0.5));
+    assert_abs_diff_eq!(wrapped.x, reference.x, epsilon = 1e-9);
+    assert_abs_diff_eq!(wrapped.y, reference.y, epsilon = 1e-9);
+    assert_abs_diff_eq!(wrapped.z, reference.z, epsilon = 1e-9);
+
+    let deriv_ref = surface.derivatives(Point2::new(0.25, 0.5));
+    let deriv_wrapped = surface.derivatives(Point2::new(1.25, 0.5));
+    assert_vec3_close(deriv_ref.du, deriv_wrapped.du);
+    assert_vec3_close(deriv_ref.dv, deriv_wrapped.dv);
+}
+
+#[test]
 fn bilinear_surface_evaluation() {
     let knots = knot_vec(&[0.0, 1.0], &[2, 2]);
     let surface = BsplineSurface::new(

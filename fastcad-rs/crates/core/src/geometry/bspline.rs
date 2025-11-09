@@ -105,6 +105,43 @@ impl ParameterRange {
     }
 }
 
+fn clamp_parameter(range: ParameterRange, mut parameter: f64) -> f64 {
+    if parameter < range.min {
+        parameter = range.min;
+    }
+    if parameter > range.max {
+        parameter = range.max;
+    }
+    if (parameter - range.max).abs() <= PARAM_EPS {
+        let length = range.max - range.min;
+        if length > PARAM_EPS {
+            parameter = range.max - PARAM_EPS.min(length * 0.5);
+        }
+    }
+    parameter
+}
+
+fn wrap_periodic_parameter(range: ParameterRange, parameter: f64) -> f64 {
+    let length = range.max - range.min;
+    if length <= PARAM_EPS {
+        return range.min;
+    }
+    let offset = (parameter - range.min).rem_euclid(length);
+    let mut wrapped = range.min + offset;
+    if (wrapped - range.max).abs() <= PARAM_EPS {
+        wrapped = range.max - PARAM_EPS.min(length * 0.5);
+    }
+    wrapped
+}
+
+fn normalize_parameter(range: ParameterRange, parameter: f64, periodic: bool) -> f64 {
+    if periodic {
+        wrap_periodic_parameter(range, parameter)
+    } else {
+        clamp_parameter(range, parameter)
+    }
+}
+
 /// 曲面一阶导数结果。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceDerivatives {
@@ -523,21 +560,7 @@ impl BsplineCurve {
     }
 
     fn adjust_parameter(&self, parameter: f64) -> f64 {
-        let mut u = parameter;
-        let range = self.domain;
-        if u < range.min {
-            u = range.min;
-        }
-        if u > range.max {
-            u = range.max;
-        }
-        if (u - range.max).abs() <= PARAM_EPS {
-            let length = range.max - range.min;
-            if length > PARAM_EPS {
-                u = range.max - PARAM_EPS.min(length * 0.5);
-            }
-        }
-        u
+        normalize_parameter(self.domain, parameter, self.periodic)
     }
 
     fn find_span(&self, u: f64, knots: &[f64]) -> usize {
@@ -1318,15 +1341,14 @@ impl ParametricCurve3D for BsplineCurve {
     }
 
     fn evaluate(&self, parameter: f64) -> Point3 {
-        if self.periodic {
-            todo!("periodic B-spline curves are not implemented yet");
-        }
         let range = self.domain;
-        if parameter <= range.min {
-            return self.control_points[0];
-        }
-        if parameter >= range.max {
-            return *self.control_points.last().unwrap();
+        if !self.periodic {
+            if parameter <= range.min {
+                return self.control_points[0];
+            }
+            if parameter >= range.max {
+                return *self.control_points.last().unwrap();
+            }
         }
         let knots = self.flattened_knots();
         let u = self.adjust_parameter(parameter);
@@ -1363,24 +1385,11 @@ impl ParametricCurve3D for BsplineCurve {
         if order > 2 {
             todo!("higher order derivatives are not implemented yet");
         }
-        if self.periodic {
-            todo!("periodic B-spline curves are not implemented yet");
-        }
         if self.degree < order {
             return Vector3::ZERO;
         }
 
-        let range = self.domain;
-        let mut u = parameter;
-        if u < range.min {
-            u = range.min;
-        }
-        if u > range.max {
-            u = range.max;
-        }
-        if (u - range.max).abs() <= PARAM_EPS {
-            u = range.max - PARAM_EPS.min(range.max - range.min);
-        }
+        let u = self.adjust_parameter(parameter);
 
         let knots = self.flattened_knots();
         if let Some(weights) = &self.weights {
@@ -1608,38 +1617,12 @@ impl BsplineSurface {
         self.v_knots.flattened()
     }
 
-    fn adjust_u(&self, mut u: f64) -> f64 {
-        let range = self.u_range();
-        if u < range.min {
-            u = range.min;
-        }
-        if u > range.max {
-            u = range.max;
-        }
-        if (u - range.max).abs() <= PARAM_EPS {
-            let length = range.max - range.min;
-            if length > PARAM_EPS {
-                u = range.max - PARAM_EPS.min(length * 0.5);
-            }
-        }
-        u
+    fn adjust_u(&self, u: f64) -> f64 {
+        normalize_parameter(self.u_range(), u, self.periodic_u)
     }
 
-    fn adjust_v(&self, mut v: f64) -> f64 {
-        let range = self.v_range();
-        if v < range.min {
-            v = range.min;
-        }
-        if v > range.max {
-            v = range.max;
-        }
-        if (v - range.max).abs() <= PARAM_EPS {
-            let length = range.max - range.min;
-            if length > PARAM_EPS {
-                v = range.max - PARAM_EPS.min(length * 0.5);
-            }
-        }
-        v
+    fn adjust_v(&self, v: f64) -> f64 {
+        normalize_parameter(self.v_range(), v, self.periodic_v)
     }
 }
 
@@ -1661,9 +1644,6 @@ impl ParametricSurface for BsplineSurface {
     }
 
     fn evaluate(&self, uv: Point2) -> Point3 {
-        if self.periodic_u || self.periodic_v {
-            todo!("periodic B-spline surfaces are not implemented yet");
-        }
         let u = self.adjust_u(uv.x);
         let v = self.adjust_v(uv.y);
         let u_knots = self.flattened_u_knots();
@@ -1710,9 +1690,6 @@ impl ParametricSurface for BsplineSurface {
     }
 
     fn derivatives(&self, uv: Point2) -> SurfaceDerivatives {
-        if self.periodic_u || self.periodic_v {
-            todo!("periodic B-spline surfaces are not implemented yet");
-        }
         let u = self.adjust_u(uv.x);
         let v = self.adjust_v(uv.y);
         let u_knots = self.flattened_u_knots();

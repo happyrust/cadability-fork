@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ConicalSurface::offset() - 依据法向偏移的圆锥曲面
 - nurbs_editing.rs 中新增拆分、裁剪、变换、闭合插值与导数场景测试，覆盖无权重与有权重曲线
 - boolean_difference / subtract_polyhedral 现支持圆柱与圆锥曲面的裁剪（扇形平面近似），未支持的 B-Spline 曲面会返回明确拓扑错误
+- geometry::bspline 增加周期参数归一与 wrap 实现，使周期曲线/曲面在 `[min,max]` 外的 evaluate/derivative 自动闭环，并通过新测试验证边界一致性
 
 ### Changed
 - boolean_face 交线测试允许对调端点顺序，减少因排序策略变动导致的误报
