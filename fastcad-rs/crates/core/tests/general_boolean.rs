@@ -12,7 +12,8 @@ use fastcad_core::{
     tolerance::Tolerance,
     ParametricSurface, PlaneSurface,
 };
-use std::cmp::Ordering;
+use serde::Deserialize;
+use std::{cmp::Ordering, fs, path::PathBuf};
 
 fn overall_bbox(solids: &[Solid]) -> Option<(Point3, Point3)> {
     let mut min = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
@@ -81,6 +82,75 @@ fn build_cylindrical_patch_solid(radius: f64, height: f64, angle: f64, thickness
         .expect("thicken cylindrical patch")
 }
 
+#[derive(Debug, Deserialize)]
+struct PlaneCylinderFixture {
+    parallel: PlaneCylinderCase,
+    oblique: PlaneCylinderCase,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlaneCylinderCase {
+    segments: usize,
+}
+
+fn plane_cylinder_fixture_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/plane_cylinder_intersection.json")
+}
+
+fn load_plane_cylinder_fixture() -> PlaneCylinderFixture {
+    let contents =
+        fs::read_to_string(plane_cylinder_fixture_path()).expect("read plane-cylinder fixture");
+    serde_json::from_str(&contents).expect("deserialize plane-cylinder fixture")
+}
+
+fn build_plane_shell(
+    normal: Vector3,
+    origin: Point3,
+    half_extent: f64,
+) -> (Shell, FaceHandle, PlaneSurface) {
+    let plane = PlaneSurface::from_normal(origin, normal).expect("build plane");
+    let mut shell = Shell::new();
+    let corners = [
+        Point2::new(-half_extent, -half_extent),
+        Point2::new(half_extent, -half_extent),
+        Point2::new(half_extent, half_extent),
+        Point2::new(-half_extent, half_extent),
+    ];
+    let vertices: Vec<_> = corners
+        .iter()
+        .map(|uv| shell.add_vertex(plane.to_world(*uv)))
+        .collect();
+    let face = shell
+        .add_face_from_loop(&vertices, plane)
+        .expect("add plane face");
+    (shell, face, plane)
+}
+
+fn build_cylindrical_patch_shell(radius: f64, height: f64) -> (Shell, FaceHandle) {
+    let mut shell = Shell::new();
+    let half = height * 0.5;
+
+    let top_start = shell.add_vertex(Point3::new(radius, 0.0, half));
+    let top_end = shell.add_vertex(Point3::new(0.0, radius, half));
+    let bottom_end = shell.add_vertex(Point3::new(0.0, radius, -half));
+    let bottom_start = shell.add_vertex(Point3::new(radius, 0.0, -half));
+
+    let base_plane =
+        PlaneSurface::new(Point3::new(0.0, 0.0, -half), Vector3::X, Vector3::Y).unwrap();
+    let cylinder =
+        CylindricalSurface::new(base_plane, radius, Vector3::Z).expect("cylinder surface");
+
+    let face = shell
+        .add_face_with_surface(
+            &[top_start, top_end, bottom_end, bottom_start],
+            FaceSurface::Cylindrical(cylinder),
+        )
+        .expect("create cylindrical face");
+
+    (shell, face)
+}
+
 fn build_conical_patch_solid(
     radius: f64,
     height: f64,
@@ -117,6 +187,42 @@ fn build_conical_patch_solid(
 #[ignore = "待实现：构造包含圆柱面的壳体用于交线验证"]
 fn test_plane_cylinder_intersection_parallel() {
     todo!("实现平面与圆柱交线的端到端测试");
+}
+
+#[test]
+fn test_plane_cylinder_intersection_end_to_end() {
+    let fixture = load_plane_cylinder_fixture();
+    let tol = Tolerance::default();
+
+    // 平行轴线场景：plane normal 垂直于 cylinder axis，结果应为两条近似平行的直线
+    let (plane_shell, plane_face, _) = build_plane_shell(Vector3::X, Point3::ZERO, 4.0);
+    let (cyl_shell, cyl_face) = build_cylindrical_patch_shell(1.0, 4.0);
+    let detail = intersect_faces_detail(&plane_shell, plane_face, &cyl_shell, cyl_face, tol)
+        .expect("parallel axis intersection");
+    assert_eq!(
+        detail.segments.len(),
+        fixture.parallel.segments,
+        "parallel slices should produce two segments"
+    );
+    for (start, end) in detail.segments.iter() {
+        let dir = (end - start).normalize();
+        assert!(
+            (dir - Vector3::Z).length() <= 1e-8 || (dir + Vector3::Z).length() <= 1e-8,
+            "parallel intersection segments should follow cylinder axis"
+        );
+    }
+
+    // 非平行场景：plane normal 同时包含 Z 与 Y 分量，应该形成椭圆 / 圆弧
+    let diagonal_normal = Vector3::new(0.0, 0.70710678, 0.70710678);
+    let (plane_shell2, plane_face2, _) = build_plane_shell(diagonal_normal, Point3::ZERO, 4.0);
+    let (cyl_shell2, cyl_face2) = build_cylindrical_patch_shell(1.0, 4.0);
+    let detail2 = intersect_faces_detail(&plane_shell2, plane_face2, &cyl_shell2, cyl_face2, tol)
+        .expect("oblique intersection");
+    assert_eq!(
+        detail2.segments.len(),
+        fixture.oblique.segments,
+        "oblique slice should produce sampled ellipse segments"
+    );
 }
 
 #[test]

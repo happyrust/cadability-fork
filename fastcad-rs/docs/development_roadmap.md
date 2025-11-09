@@ -27,9 +27,9 @@
 **目标**: 扩展 `boolean/` 模块处理更多曲面类型
 
 #### 2.1 平面×圆柱交线端到端测试
-- [ ] 补全 `tests/general_boolean.rs::test_plane_cylinder_intersection_end_to_end`
-- [ ] 验证平行轴线(2条直线) 和 非平行轴线(椭圆) 场景
-- [ ] 创建基线文件 `tests/fixtures/plane_cylinder_intersection.json`
+- [x] 补全 `tests/general_boolean.rs::test_plane_cylinder_intersection_end_to_end`，覆盖平面/圆柱交线在布尔管线中的落地
+- [x] 验证平行轴线(2条直线) 与 非平行轴线(椭圆) 两种参数化场景
+- [x] 创建基线文件 `tests/fixtures/plane_cylinder_intersection.json`（记录期望的线段数量）
 
 #### 2.2 圆锥差集与混合壳差集
 - [ ] 扩展 `subtract_polyhedral` 支持圆锥差集基线
