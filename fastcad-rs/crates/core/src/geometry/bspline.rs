@@ -1215,7 +1215,7 @@ impl BsplineCurve {
         let control_points = solve_linear_system(&matrix, &input_points)?;
 
         // 闭合曲线使用开放表示，periodic 标记仍为 false（当前不支持周期曲线 evaluate）。
-        BsplineCurve::new(control_points, None, knot_vector, p, false)
+        BsplineCurve::new(control_points, None, knot_vector, p, closed)
     }
 
     /// 利用给定点与一阶导数进行三次 Hermite 插值，生成 B-Spline 曲线。

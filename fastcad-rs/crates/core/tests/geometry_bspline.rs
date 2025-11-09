@@ -139,6 +139,26 @@ fn periodic_bspline_surface_wraps_parameter() {
 }
 
 #[test]
+fn periodic_bspline_interpolation_closes_loop() {
+    let points = vec![
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0, 1.0, 0.0),
+        Point3::new(2.0, 0.0, 0.0),
+    ];
+    let curve = BsplineCurve::interpolate_points(&points, 2, true, true).expect("周期插值应成功");
+
+    let start = curve.evaluate(curve.domain().min);
+    let end = curve.evaluate(curve.domain().max);
+    assert_abs_diff_eq!(start.x, end.x, epsilon = 1e-9);
+    assert_abs_diff_eq!(start.y, end.y, epsilon = 1e-9);
+    assert_abs_diff_eq!(start.z, end.z, epsilon = 1e-9);
+
+    let deriv_start = curve.derivative(curve.domain().min, 1);
+    let deriv_end = curve.derivative(curve.domain().max, 1);
+    assert_vec3_close(deriv_start, deriv_end);
+}
+
+#[test]
 fn bilinear_surface_evaluation() {
     let knots = knot_vec(&[0.0, 1.0], &[2, 2]);
     let surface = BsplineSurface::new(
