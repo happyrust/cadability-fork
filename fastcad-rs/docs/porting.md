@@ -35,6 +35,26 @@
 - FFI 端：`fastcad-ffi` 单元测试覆盖 OBJ 导入时的纹理坐标与法线索引解析，以及负/越界索引的输入校验，保证 C ABI 使用安全。
 - C# 端：`FastCadBRepTests` 中新增 `BrepTransforms_MatchFixture`、`BrepRotatedIntersection_MatchesFixture`、`BrepHoleDifference_MatchesFixture` 与 `ParametricGeometry_MatchesFixture`（待实现），覆盖平移、旋转、孔洞差集与参数化几何基线。
 - 共享基线：`tests/fixtures/brep_solids.json`、`brep_transforms.json`、`brep_rotated_boolean.json`、`brep_hole_boolean.json`、`parametric_geometry.json`、`axis_box.obj`（OBJ 样例）。
+ 
+## 子树仓库同步流程（fastcad-only）
+
+当需要将本仓库中 `fastcad-rs/` 子目录的最新改动同步到独立仓库 `happyrust/fastcad-rs` 时，推荐使用 `git subtree split` 生成仅包含该目录历史的分支 `fastcad-only`，再推送到目标仓库。这样可以避免与 C# 代码历史发生冲突，保持 Rust 子树的独立演进。
+
+快速步骤
+- 本地一次性设置远端：`git remote add fastcad https://github.com/happyrust/fastcad-rs`
+- 从 `master` 生成并推送：
+  - `git checkout master && git pull`
+  - `git branch -D fastcad-only; git subtree split --prefix=fastcad-rs -b fastcad-only`
+  - 安全推送到新分支：`git push fastcad fastcad-only:fastcad-only`
+  - 在 GitHub 发起 PR：`https://github.com/happyrust/fastcad-rs/pull/new/fastcad-only`
+
+一键脚本
+- 运行 `bash scripts/sync-fastcad-only.sh` 即可完成上述步骤（默认远端名 `fastcad`）。
+
+强制覆盖（谨慎）
+- 如需将目标仓库的 `master` 历史替换为 `fastcad-only`（会重写历史）：
+  - `git push --force fastcad fastcad-only:master`
+  - 建议先确认团队共识与备份。
 
 ## 待移植/规划
 - 体素裁剪向 B-Rep 正式模块迁移，并补充差集基线。
