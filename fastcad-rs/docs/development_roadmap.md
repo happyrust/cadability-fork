@@ -12,8 +12,8 @@
 
 ### 1. 周期性 B-spline 曲线/曲面支撑 (高优先级)
 **目标**: 补全 `geometry/bspline.rs` 中的 `todo!()` 项
-- [x] 实现周期参数归一与 wrap 逻辑，支持周期曲线/曲面在 `[min,max]` 外的 evaluate/derivative，配套单元测试保证边界一致性
-- [ ] 实现周期性曲线的平面偏移 (`planar_offset`)
+ - [x] 实现周期参数归一与 wrap 逻辑，支持周期曲线/曲面在 `[min,max]` 外的 evaluate/derivative，配套单元测试保证边界一致性
+ - [x] 实现周期性曲线的平面偏移 (`planar_offset`)（通过控制点沿法向偏移并复用原始 knot/periodic flag）
 - [ ] 实现周期性曲线的插值算法
 - [ ] 实现高阶导数计算 (2阶及以上)
 - [ ] 实现周期性 B-spline 曲面的求值与导数

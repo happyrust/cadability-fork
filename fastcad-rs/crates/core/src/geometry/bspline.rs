@@ -897,7 +897,7 @@ impl BsplineCurve {
             return Err(BsplineError::InsufficientSamples(samples));
         }
         if self.periodic {
-            todo!("planar offset for periodic curves is not implemented yet");
+            return self.planar_offset_periodic(plane, distance);
         }
 
         let domain = self.domain;
@@ -924,6 +924,54 @@ impl BsplineCurve {
         }
 
         BsplineCurve::interpolate_with_tangents(&points, &tangents, false, true)
+    }
+
+    fn planar_offset_periodic(
+        &self,
+        plane: &PlaneSurface,
+        distance: f64,
+    ) -> Result<Self, BsplineError> {
+        if self.control_points.is_empty() {
+            return Err(BsplineError::InvalidControlNet);
+        }
+
+        let plane_normal = plane.normal();
+        let domain = self.domain;
+        let sample_count = self.control_points.len().max(2);
+        let mut offset_dirs = Vec::with_capacity(sample_count);
+
+        for i in 0..sample_count {
+            let t = i as f64 / sample_count as f64;
+            let u = domain.min + (domain.max - domain.min) * t;
+            let tangent_vec = self.derivative(u, 1);
+            let tangent = normalize_or_zero(tangent_vec);
+            let mut offset_dir = normalize_or_zero(plane_normal.cross(tangent));
+            if offset_dir.length_squared() <= EPS {
+                offset_dir = normalize_or_zero(plane.u_axis());
+                if offset_dir.length_squared() <= EPS {
+                    offset_dir = normalize_or_zero(plane.v_axis());
+                }
+            }
+            offset_dirs.push(offset_dir);
+        }
+
+        let mut offset_points = self.control_points.clone();
+        let len = offset_points.len();
+        for (idx, point) in offset_points.iter_mut().enumerate() {
+            let ratio = idx as f64 / len as f64;
+            let sample_idx = ((ratio * sample_count as f64).floor() as usize)
+                .min(sample_count.saturating_sub(1));
+            let dir = offset_dirs[sample_idx];
+            *point = *point + dir * distance;
+        }
+
+        BsplineCurve::new(
+            offset_points,
+            self.weights.clone(),
+            self.knot_vector.clone(),
+            self.degree,
+            true,
+        )
     }
 
     /// 在参数区间 `[start, end]` 上裁剪曲线。
