@@ -730,7 +730,8 @@ pub fn intersect_faces_detail(
         loops3d.len(),
         segments.len()
     );
-    let fallback_loops = build_face_loops_from_segments(&segments, tol.distance);
+    let mut fallback_loops = build_face_loops_from_segments(&segments, tol.distance);
+    dedup_face_loops(&mut fallback_loops, tol.distance);
     let initial_loops_a =
         classify_loops_for_face(&loops3d, shell_a, face_a, tol).unwrap_or_default();
     let initial_loops_b =
@@ -740,11 +741,15 @@ pub fn intersect_faces_detail(
     } else {
         initial_loops_a
     };
+    let mut loops_on_face_a = loops_on_face_a;
+    dedup_face_loops(&mut loops_on_face_a, tol.distance);
     let loops_on_face_b = if initial_loops_b.is_empty() {
         fallback_loops
     } else {
         initial_loops_b
     };
+    let mut loops_on_face_b = loops_on_face_b;
+    dedup_face_loops(&mut loops_on_face_b, tol.distance);
     let projection_face_a =
         face_projection_with_intersections(shell_a, face_a, &loops_on_face_a, tol);
     let projection_face_b =
@@ -4565,6 +4570,65 @@ fn loop_signature(points: &[Point3], tol: f64) -> Vec<i64> {
         signature.push((pt.z * scale).round() as i64);
     }
     signature
+}
+
+fn normalized_loop_signature(points: &[Point3], tol: f64) -> Vec<i64> {
+    if points.is_empty() {
+        return Vec::new();
+    }
+    let mut coords: Vec<Point3> = points.to_vec();
+    if coords.len() > 1 {
+        if let (Some(first), Some(last)) = (coords.first(), coords.last()) {
+            if (first - last).length_squared() <= tol * tol {
+                coords.pop();
+            }
+        }
+    }
+    if coords.is_empty() {
+        return Vec::new();
+    }
+    let scale = 1.0 / tol.max(1e-6);
+    let signature_points: Vec<[i64; 3]> = coords
+        .iter()
+        .map(|pt| {
+            let scaled = *pt * scale;
+            [
+                scaled.x.round() as i64,
+                scaled.y.round() as i64,
+                scaled.z.round() as i64,
+            ]
+        })
+        .collect();
+    let n = signature_points.len();
+    let mut best = Vec::new();
+    for shift in 0..n {
+        let mut candidate = Vec::with_capacity(n * 3);
+        for idx in 0..n {
+            candidate.extend_from_slice(&signature_points[(shift + idx) % n]);
+        }
+        if best.is_empty() || candidate < best {
+            best = candidate;
+        }
+    }
+    let reversed: Vec<[i64; 3]> = signature_points.iter().cloned().rev().collect();
+    for shift in 0..n {
+        let mut candidate = Vec::with_capacity(n * 3);
+        for idx in 0..n {
+            candidate.extend_from_slice(&reversed[(shift + idx) % n]);
+        }
+        if candidate < best {
+            best = candidate;
+        }
+    }
+    best
+}
+
+fn dedup_face_loops(loops: &mut Vec<FaceIntersectionLoop>, tol: f64) {
+    let mut seen: HashSet<(Vec<i64>, bool)> = HashSet::new();
+    loops.retain(|loop_info| {
+        let signature = normalized_loop_signature(&loop_info.points, tol);
+        seen.insert((signature, loop_info.is_hole))
+    });
 }
 
 /// 通用差集运算。
