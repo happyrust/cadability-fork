@@ -46,7 +46,7 @@ flowchart TD
     Stage4_2 --> Stage4_Done
     Stage4_3 --> Stage4_Done
     
-    Stage4_Done --> Stage5[阶段5: 高级建模与可视化<br/>⚪ 规划中]
+    Stage4_Done --> Stage5[阶段5: 高级建模与可视化<br/>🔄 进行中]
     
     Stage5 --> Stage5_1[移植NURBS编辑<br/>插值/加结/细分]
     Stage5 --> Stage5_2[实现高级操作<br/>偏移/壳化/投影]

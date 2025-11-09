@@ -3,4 +3,3 @@
 mod octree;
 
 pub use octree::{OctTree, OctTreeInsertable};
-

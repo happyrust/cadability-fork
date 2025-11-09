@@ -79,17 +79,20 @@
    - ✅ 已实现 Hermite 插值（`BsplineCurve::interpolate_with_tangents`），支持在指定点集及切向量约束下生成三次曲线。
    - ✅ 已实现曲线/曲面偏移基础能力：`BsplineCurve::planar_offset` 支持在给定平面内生成偏移曲线，`CylindricalSurface::offset` 与 `ConicalSurface::offset` 可按法向生成旋转曲面偏移，新增 `BsplineSurface::offset` 通过局部法向平移控制网来对齐 C# Nurbs 偏移实现。
    - ✅ 完成壳体增厚：`Shell::thicken_planar` 与通用 `Shell::thicken` 基于偏移壳体映射与边界桥接生成闭合实体，覆盖平面增厚、开槽回归用例（`tests/fixtures/thickened_plate.json`）及与平面实现的对照测试。新增圆柱/圆锥贴片厚壳基线（`cylindrical_patch_thicken.json`、`conical_patch_thicken.json`）确保曲面偏移可回归。
-   - ⏳ 下一步扩展至 NURBS 面厚壳与混合壳体布尔流程，补充复杂投影与差集基线。
+   - ✅ `subtract_polyhedral`/`boolean_difference` 现已支持根据曲面环覆盖角度自适应裁剪圆柱/圆锥曲面，可在厚壳贴片差集中保持有效残留；新增 `thickened_cylindrical_difference` 断言差集非空并验证割面顶点。
+   - ⏳ 下一步扩展至 NURBS 面厚壳与混合壳体布尔流程，补充圆锥/混合壳差集基线，并减少生成多边形的冗余顶点。
 - 2. **可视化增强**：待在 Bevy Viewer 中加载样条面、显示法向/拓扑调试视图，支持交互式对比 C# 结果。
 
 #### 阶段 5 近期优先事项
 1. **曲面偏移与壳化补完**：`BsplineSurface::offset` ✅、`Shell::thicken_planar`/`Shell::thicken` ✅（平面增厚与通用 API 单测就绪），下一步扩展厚壳逻辑至圆柱/圆锥/NURBS 面并串联差集后壳体增厚流程。
 2. **布尔高阶基准**：扩展 `tests/fixtures`，覆盖圆柱/圆锥混合布尔与多孔模型，形成 Stage 3→5 的回归集。
+   - ✅ 新增圆柱/圆锥壳体厚化构造，并通过 `thickened_cylindrical_difference` 验证曲面差集可生成有效多面体。
+   - 🔜 追加圆锥差集与 NURBS 壳差集基线，验证角度裁剪策略在更多曲率组合下的稳定性。
 3. **Bevy 调试升级**：
    - 在 `fastcad-rs/crates/viewer` 中加载 `brep_rotated_boolean.json`、`brep_hole_boolean.json` 基线，允许按名称着色与显隐切换。
    - 增加法向向量与 UV 网格渲染选项，辅助比对参数曲面。
 4. **FFI 集成触发点**：随着 Rust 布尔与偏移能力完善，将 `FastCAD.RustBridge` 接入 CADability `Solid` 操作链，首批覆盖并/交/差与点内测试。
-5. **B-Spline 曲面布尔支撑**：设计 B-Spline 面的裁剪管线（采样或精确求交），为 Stage 3/5 的高阶实体运算做准备。
+5. **B-Spline 曲面布尔支撑**：设计 B-Spline 面的裁剪管线（采样或精确求交），为 Stage 3/5 的高阶实体运算做准备；同步评估将角度裁剪策略扩展到可参数化环集合的可能性。
 
 ### 调试与导出提示
 - 运行 `cargo run -p fastcad-core --example export_box_obj -- output.obj` 可快速生成测试盒体的 OBJ 文件，默认输出到当前目录。

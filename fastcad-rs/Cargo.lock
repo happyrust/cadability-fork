@@ -2131,6 +2131,8 @@ dependencies = [
  "bevy_asset",
  "bevy_mesh",
  "fastcad-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

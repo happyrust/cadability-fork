@@ -121,7 +121,7 @@ fn demo_solids() -> Vec<(Solid, Color)> {
 }
 
 fn load_fixture_solids() -> Vec<(Solid, Color)> {
-    let data = include_str!("../../tests/fixtures/brep_rotated_boolean.json");
+    let data = include_str!("../../../tests/fixtures/brep_rotated_boolean.json");
     let fixture: BrepFixture =
         serde_json::from_str(data).expect("parse brep_rotated_boolean fixture");
 
@@ -161,13 +161,7 @@ fn solid_from_fixture(definition: &BrepSolid) -> Option<Solid> {
     let vertex_handles: Vec<_> = definition
         .vertices
         .iter()
-        .map(|coords| {
-            shell.add_vertex(Point3::new(
-                coords[0],
-                coords[1],
-                coords[2],
-            ))
-        })
+        .map(|coords| shell.add_vertex(Point3::new(coords[0], coords[1], coords[2])))
         .collect();
 
     for face in &definition.faces {

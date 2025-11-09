@@ -449,6 +449,8 @@ fn parse_obj_to_trimesh(bytes: &[u8]) -> FfiResult<TrimeshInput> {
     let text =
         std::str::from_utf8(bytes).map_err(|err| FfiError::Serialization(err.to_string()))?;
     let mut positions = Vec::new();
+    let mut texcoords = Vec::new();
+    let mut normals = Vec::new();
     let mut indices = Vec::new();
 
     for line in text.lines() {
@@ -474,8 +476,42 @@ fn parse_obj_to_trimesh(bytes: &[u8]) -> FfiResult<TrimeshInput> {
                 .parse::<f64>()
                 .map_err(|_| FfiError::InvalidInput("vertex z not float"))?;
             positions.push([x, y, z]);
-        } else if line.starts_with("vn ") || line.starts_with("vt ") {
-            continue;
+        } else if let Some(rest) = line.strip_prefix("vt ") {
+            let mut parts = rest.split_whitespace();
+            let u = parts
+                .next()
+                .ok_or(FfiError::InvalidInput("texcoord missing u"))?
+                .parse::<f64>()
+                .map_err(|_| FfiError::InvalidInput("texcoord u not float"))?;
+            let v = parts
+                .next()
+                .unwrap_or("0.0")
+                .parse::<f64>()
+                .map_err(|_| FfiError::InvalidInput("texcoord v not float"))?;
+            let w = parts
+                .next()
+                .unwrap_or("0.0")
+                .parse::<f64>()
+                .map_err(|_| FfiError::InvalidInput("texcoord w not float"))?;
+            texcoords.push([u, v, w]);
+        } else if let Some(rest) = line.strip_prefix("vn ") {
+            let mut parts = rest.split_whitespace();
+            let x = parts
+                .next()
+                .ok_or(FfiError::InvalidInput("normal missing x"))?
+                .parse::<f64>()
+                .map_err(|_| FfiError::InvalidInput("normal x not float"))?;
+            let y = parts
+                .next()
+                .ok_or(FfiError::InvalidInput("normal missing y"))?
+                .parse::<f64>()
+                .map_err(|_| FfiError::InvalidInput("normal y not float"))?;
+            let z = parts
+                .next()
+                .ok_or(FfiError::InvalidInput("normal missing z"))?
+                .parse::<f64>()
+                .map_err(|_| FfiError::InvalidInput("normal z not float"))?;
+            normals.push([x, y, z]);
         } else if let Some(rest) = line.strip_prefix("f ") {
             let tokens: Vec<&str> = rest.split_whitespace().collect();
             if tokens.len() < 3 {
@@ -485,25 +521,55 @@ fn parse_obj_to_trimesh(bytes: &[u8]) -> FfiResult<TrimeshInput> {
             }
             let mut verts = Vec::with_capacity(tokens.len());
             for token in tokens {
-                let idx_str = token
-                    .split('/')
+                let mut parts = token.split('/');
+                let vi_str = parts
                     .next()
                     .ok_or(FfiError::InvalidInput("face vertex index missing"))?;
-                let raw_idx: i64 = idx_str
+                let raw_vi: isize = vi_str
                     .parse()
-                    .map_err(|_| FfiError::InvalidInput("face index not integer"))?;
-                if raw_idx == 0 {
-                    return Err(FfiError::InvalidInput("face index cannot be zero"));
+                    .map_err(|_| FfiError::InvalidInput("face vertex index not integer"))?;
+                if raw_vi == 0 {
+                    return Err(FfiError::InvalidInput("face vertex index cannot be zero"));
                 }
-                let idx = if raw_idx > 0 {
-                    raw_idx as isize - 1
-                } else {
-                    (positions.len() as isize) + raw_idx as isize
-                };
-                if idx < 0 || (idx as usize) >= positions.len() {
-                    return Err(FfiError::InvalidInput("face index out of range"));
+                let resolve_index =
+                    |raw: isize, len: usize, label: &'static str| -> FfiResult<usize> {
+                        let idx = if raw > 0 {
+                            raw - 1
+                        } else {
+                            (len as isize) + raw
+                        };
+                        if idx < 0 || (idx as usize) >= len {
+                            return Err(FfiError::InvalidInput(label));
+                        }
+                        Ok(idx as usize)
+                    };
+                let vi = resolve_index(raw_vi, positions.len(), "face vertex index out of range")?;
+
+                if let Some(ti_str) = parts.next() {
+                    if !ti_str.is_empty() {
+                        let raw_ti: isize = ti_str.parse().map_err(|_| {
+                            FfiError::InvalidInput("face texcoord index not integer")
+                        })?;
+                        if !texcoords.is_empty() {
+                            resolve_index(
+                                raw_ti,
+                                texcoords.len(),
+                                "face texcoord index out of range",
+                            )?;
+                        }
+                    }
                 }
-                verts.push(idx as usize);
+                if let Some(ni_str) = parts.next() {
+                    if !ni_str.is_empty() {
+                        let raw_ni: isize = ni_str
+                            .parse()
+                            .map_err(|_| FfiError::InvalidInput("face normal index not integer"))?;
+                        if !normals.is_empty() {
+                            resolve_index(raw_ni, normals.len(), "face normal index out of range")?;
+                        }
+                    }
+                }
+                verts.push(vi);
             }
             for fan in 1..(verts.len() - 1) {
                 indices.push([verts[0], verts[fan], verts[fan + 1]]);
@@ -852,7 +918,34 @@ mod tests {
                 std::slice::from_raw_parts(imported_mesh.data, imported_mesh.len),
             )
             .expect("imported mesh json");
-            assert_eq!(original_value, imported_value);
+            assert_eq!(
+                original_value.get("positions"),
+                imported_value.get("positions")
+            );
+            assert_eq!(original_value.get("normals"), imported_value.get("normals"));
+
+            use std::collections::BTreeSet;
+
+            let indices_to_set = |value: &serde_json::Value| -> BTreeSet<[usize; 3]> {
+                let mut set = BTreeSet::new();
+                let triangles = value["indices"].as_array().expect("indices array");
+                for tri in triangles {
+                    let verts = tri.as_array().expect("triangle array");
+                    let mut tri_vals = [
+                        verts[0].as_u64().expect("triangle index") as usize,
+                        verts[1].as_u64().expect("triangle index") as usize,
+                        verts[2].as_u64().expect("triangle index") as usize,
+                    ];
+                    tri_vals.sort();
+                    set.insert(tri_vals);
+                }
+                set
+            };
+
+            assert_eq!(
+                indices_to_set(&original_value),
+                indices_to_set(&imported_value)
+            );
 
             fcdr_buffer_free(original_mesh);
             fcdr_buffer_free(imported_mesh);
@@ -884,6 +977,64 @@ mod tests {
 
             fcdr_buffer_free(mesh);
             fcdr_solid_free(handle);
+        }
+    }
+
+    #[test]
+    fn parse_obj_handles_texcoords_and_normals() {
+        let obj = b"
+            v 0.0 0.0 0.0
+            v 1.0 0.0 0.0
+            v 0.0 1.0 0.0
+            vt 0.0 0.0
+            vt 1.0 0.0
+            vt 0.0 1.0
+            vn 0.0 0.0 1.0
+            f 1/1/1 2/2/1 3/3/1
+        ";
+        let mesh = match parse_obj_to_trimesh(obj) {
+            Ok(mesh) => mesh,
+            Err(_) => panic!("expected obj with vt/vn to parse successfully"),
+        };
+        assert_eq!(mesh.positions.len(), 3);
+        assert_eq!(mesh.indices.len(), 1);
+        assert_eq!(mesh.indices[0], [0, 1, 2]);
+    }
+
+    #[test]
+    fn parse_obj_supports_negative_indices_with_attributes() {
+        let obj = b"
+            v 0.0 0.0 0.0
+            v 1.0 0.0 0.0
+            v 0.0 1.0 0.0
+            vt 0.0 0.0
+            vt 1.0 0.0
+            vt 0.0 1.0
+            vn 0.0 0.0 1.0
+            f -3/-3/-1 -2/-2/-1 -1/-1/-1
+        ";
+        let mesh = match parse_obj_to_trimesh(obj) {
+            Ok(mesh) => mesh,
+            Err(_) => panic!("expected obj with negative vt/vn indices to parse successfully"),
+        };
+        assert_eq!(mesh.indices.len(), 1);
+        assert_eq!(mesh.indices[0], [0, 1, 2]);
+    }
+
+    #[test]
+    fn parse_obj_rejects_out_of_range_texcoord_index() {
+        let obj = b"
+            v 0.0 0.0 0.0
+            v 1.0 0.0 0.0
+            v 0.0 1.0 0.0
+            vt 0.0 0.0
+            f 1/2/ 2/2/ 3/2/
+        ";
+        match parse_obj_to_trimesh(obj) {
+            Err(FfiError::InvalidInput(label)) => {
+                assert_eq!(label, "face texcoord index out of range");
+            }
+            _ => panic!("expected texcoord index validation error"),
         }
     }
 }

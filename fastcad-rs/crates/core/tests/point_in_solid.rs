@@ -37,4 +37,3 @@ fn test_point_on_box_surface() {
     let _ = box_solid.contains_point(Point3::new(1.0, 0.5, 0.5), tol);
     let _ = box_solid.contains_point(Point3::new(0.5, 0.0, 0.5), tol);
 }
-

@@ -893,7 +893,26 @@ impl Shell {
             loops.push(loop_edges);
         }
 
-        let plane = self.face(face).plane();
+        let surface_plane = self.face(face).surface().plane();
+        if surface_plane.is_none() {
+            let mut outlines = Vec::new();
+            for loop_edges in loops {
+                let mut verts = Vec::new();
+                for he in loop_edges {
+                    let v_idx = self.half_edge(he).origin().0;
+                    verts.push(v_idx);
+                }
+                if !verts.is_empty() {
+                    outlines.push(verts);
+                }
+            }
+            return FaceLoopResult {
+                outlines,
+                holes: Vec::new(),
+            };
+        }
+
+        let plane = surface_plane.unwrap();
         let mut loop_infos = Vec::new();
         for loop_edges in loops {
             let mut verts = Vec::new();

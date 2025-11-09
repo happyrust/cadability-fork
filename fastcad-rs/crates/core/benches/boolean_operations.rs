@@ -122,4 +122,3 @@ criterion_group! {
 }
 
 criterion_main!(boolean_benches);
-

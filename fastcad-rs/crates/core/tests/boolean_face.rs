@@ -1,21 +1,19 @@
+use fastcad_core::ParametricSurface;
 use fastcad_core::{
     boolean::{
-        build_loops_from_segments, create_plane_faces_from_loops,
-        face_projection_with_intersections, intersect_face_loops_classified, intersect_faces,
-        intersect_faces_detail, intersect_faces_loops, intersect_faces_loops_classified,
-        intersect_line_with_face, FaceClipMode, FaceProjection,
+        build_loops_from_segments, clip_plane_face_to_shell, collect_plane_face_intersections,
+        create_plane_faces_from_loops, face_projection_with_intersections,
+        intersect_face_loops_classified, intersect_faces, intersect_faces_detail,
+        intersect_faces_loops, intersect_faces_loops_classified, intersect_line_with_face,
+        FaceClipMode, FaceProjection,
     },
     geometry::{
-        conical::ConicalSurface,
-        cylindrical::CylindricalSurface,
-        line::Line,
-        plane::PlaneSurface,
+        conical::ConicalSurface, cylindrical::CylindricalSurface, line::Line, plane::PlaneSurface,
     },
     math::{Point2, Point3, Vector3},
     tolerance::Tolerance,
     FaceHandle, FaceSurface, Shell, Solid,
 };
-use fastcad_core::ParametricSurface;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_3};
 
 fn find_face_with_normal(shell: &Shell, normal: Vector3) -> FaceHandle {
@@ -227,8 +225,10 @@ fn intersect_line_with_conical_face_hits() {
     let tol = Tolerance::default();
     let (shell, face, cone) = build_conical_patch_shell();
     let target = cone.evaluate(Point2::new(0.0, 1.0));
-    let line =
-        Line::new(target + Vector3::new(0.0, -1.0, 0.0), target + Vector3::new(0.0, 1.0, 0.0));
+    let line = Line::new(
+        target + Vector3::new(0.0, -1.0, 0.0),
+        target + Vector3::new(0.0, 1.0, 0.0),
+    );
     let hits = intersect_line_with_face(&shell, face, &line, tol);
     assert_eq!(hits.len(), 1);
     assert!((hits[0] - target).length() <= 1e-9);
@@ -254,8 +254,9 @@ fn intersect_face_loops_classified_outer_loop() {
     let tol = Tolerance::default();
     let (cyl_shell, cyl_face, _) = build_cylindrical_patch_shell();
     let (plane_shell, plane_face) = build_plane_cap_face();
-    let loops = intersect_face_loops_classified(&plane_shell, plane_face, &cyl_shell, cyl_face, tol)
-        .expect("classified loops");
+    let loops =
+        intersect_face_loops_classified(&plane_shell, plane_face, &cyl_shell, cyl_face, tol)
+            .expect("classified loops");
     assert_eq!(loops.len(), 1);
     assert!(!loops[0].is_hole);
     let pts = &loops[0].points;
@@ -268,14 +269,9 @@ fn intersect_faces_loops_classified_both() {
     let tol = Tolerance::default();
     let (cyl_shell, cyl_face, _) = build_cylindrical_patch_shell();
     let (plane_shell, plane_face) = build_plane_cap_face();
-    let (loops_plane, loops_cyl) = intersect_faces_loops_classified(
-        &plane_shell,
-        plane_face,
-        &cyl_shell,
-        cyl_face,
-        tol,
-    )
-    .expect("both faces classification");
+    let (loops_plane, loops_cyl) =
+        intersect_faces_loops_classified(&plane_shell, plane_face, &cyl_shell, cyl_face, tol)
+            .expect("both faces classification");
     assert_eq!(loops_plane.len(), 1);
     assert_eq!(loops_cyl.len(), 1);
     assert!(!loops_plane[0].is_hole);
@@ -302,14 +298,9 @@ fn face_projection_accepts_intersection_loops() {
     let (plane_shell, plane_face) = build_plane_cap_face();
     let projection = FaceProjection::from_face(&plane_shell, plane_face, tol).expect("projection");
     let (cyl_shell, cyl_face, _) = build_cylindrical_patch_shell();
-    let loops_on_plane = intersect_face_loops_classified(
-        &plane_shell,
-        plane_face,
-        &cyl_shell,
-        cyl_face,
-        tol,
-    )
-    .expect("loops on plane");
+    let loops_on_plane =
+        intersect_face_loops_classified(&plane_shell, plane_face, &cyl_shell, cyl_face, tol)
+            .expect("loops on plane");
     let mut projection = projection;
     let before = projection.loops.len();
     projection.add_intersection_loops(&loops_on_plane, tol.distance);
@@ -328,14 +319,9 @@ fn face_projection_replace_mode() {
     let (plane_shell, plane_face) = build_plane_cap_face();
     let projection = FaceProjection::from_face(&plane_shell, plane_face, tol).expect("projection");
     let (cyl_shell, cyl_face, _) = build_cylindrical_patch_shell();
-    let loops_on_plane = intersect_face_loops_classified(
-        &plane_shell,
-        plane_face,
-        &cyl_shell,
-        cyl_face,
-        tol,
-    )
-    .expect("loops on plane");
+    let loops_on_plane =
+        intersect_face_loops_classified(&plane_shell, plane_face, &cyl_shell, cyl_face, tol)
+            .expect("loops on plane");
     let world = projection
         .clipped_world_loops(
             &loops_on_plane,
@@ -352,21 +338,12 @@ fn create_plane_face_from_clipped_loops() {
     let (plane_shell, plane_face) = build_plane_cap_face();
     let projection = FaceProjection::from_face(&plane_shell, plane_face, tol).expect("projection");
     let (cyl_shell, cyl_face, _) = build_cylindrical_patch_shell();
-    let loops_on_plane = intersect_face_loops_classified(
-        &plane_shell,
-        plane_face,
-        &cyl_shell,
-        cyl_face,
-        tol,
-    )
-    .expect("loops on plane");
-    let detail_projection = face_projection_with_intersections(
-        &plane_shell,
-        plane_face,
-        &loops_on_plane,
-        tol,
-    )
-    .expect("detail projection");
+    let loops_on_plane =
+        intersect_face_loops_classified(&plane_shell, plane_face, &cyl_shell, cyl_face, tol)
+            .expect("loops on plane");
+    let detail_projection =
+        face_projection_with_intersections(&plane_shell, plane_face, &loops_on_plane, tol)
+            .expect("detail projection");
     let world_loops = detail_projection
         .clipped_world_loops(&loops_on_plane, FaceClipMode::Merge, tol.distance)
         .expect("world loops");
@@ -377,10 +354,46 @@ fn create_plane_face_from_clipped_loops() {
         projection.surface.plane().expect("plane"),
         &world_loops,
         tol.distance,
+        None,
     )
     .expect("created faces");
     assert!(!faces.is_empty());
     assert!(shell.face_count() >= faces.len());
+}
+
+#[test]
+fn clip_plane_face_to_shell_creates_faces() {
+    let tol = Tolerance::default();
+    let (mut plane_shell, plane_face) = build_plane_cap_face();
+    let (cyl_shell, cyl_face, _) = build_cylindrical_patch_shell();
+    let loops_on_plane =
+        intersect_face_loops_classified(&plane_shell, plane_face, &cyl_shell, cyl_face, tol)
+            .expect("loops on plane");
+    let face_count_before = plane_shell.face_count();
+    let faces = clip_plane_face_to_shell(
+        &mut plane_shell,
+        plane_face,
+        &loops_on_plane,
+        FaceClipMode::Merge,
+        tol,
+    )
+    .expect("faces created");
+    assert!(!faces.is_empty());
+    assert!(plane_shell.face_count() >= face_count_before + faces.len());
+}
+
+#[test]
+fn collect_plane_face_intersections_finds_pairs() {
+    let tol = Tolerance::default();
+    let solid_a = Solid::axis_aligned_box(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0))
+        .expect("solid a");
+    let solid_b = Solid::axis_aligned_box(Point3::new(0.5, 0.5, 0.0), Point3::new(1.5, 1.5, 1.0))
+        .expect("solid b");
+    let shell_a = solid_a.primary_shell();
+    let shell_b = solid_b.primary_shell();
+    let pairs = collect_plane_face_intersections(shell_a, shell_b, tol);
+    assert!(!pairs.is_empty());
+    assert!(pairs.iter().all(|pair| !pair.detail.segments.is_empty()));
 }
 
 fn build_cylindrical_patch_shell() -> (Shell, FaceHandle, CylindricalSurface) {

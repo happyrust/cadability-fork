@@ -59,9 +59,12 @@ fn thickened_plate_with_cutouts_matches_fixture() {
     let v1 = plate_shell.add_vertex(Point3::new(0.5, -0.5, 0.0));
     let v2 = plate_shell.add_vertex(Point3::new(0.5, 0.5, 0.0));
     let v3 = plate_shell.add_vertex(Point3::new(-0.5, 0.5, 0.0));
-    let plane =
-        fastcad_core::geometry::plane::PlaneSurface::new(Point3::new(0.0, 0.0, 0.0), Vector3::X, Vector3::Y)
-            .expect("plane");
+    let plane = fastcad_core::geometry::plane::PlaneSurface::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::X,
+        Vector3::Y,
+    )
+    .expect("plane");
     plate_shell
         .add_face_from_loop(&[v0, v1, v2, v3], plane)
         .expect("add plate face");
@@ -70,9 +73,11 @@ fn thickened_plate_with_cutouts_matches_fixture() {
         .thicken_planar(-0.05, 0.05)
         .expect("thickened plate");
 
-    let box1 =
-        Solid::axis_aligned_box(Point3::new(-0.25, -0.05, -0.1), Point3::new(-0.05, 0.05, 0.1))
-            .expect("box1");
+    let box1 = Solid::axis_aligned_box(
+        Point3::new(-0.25, -0.05, -0.1),
+        Point3::new(-0.05, 0.05, 0.1),
+    )
+    .expect("box1");
     let box2 =
         Solid::axis_aligned_box(Point3::new(0.05, -0.05, -0.1), Point3::new(0.25, 0.05, 0.1))
             .expect("box2");
@@ -104,8 +109,7 @@ fn thickened_plate_with_cutouts_matches_fixture() {
         let fixture = BrepFixture {
             solids: solids.clone(),
         };
-        let json =
-            serde_json::to_string_pretty(&fixture).expect("serialize fixture");
+        let json = serde_json::to_string_pretty(&fixture).expect("serialize fixture");
         fs::write(&path, json).expect("write fixture");
     } else {
         let json = fs::read_to_string(&path).unwrap_or_else(|_| {
@@ -114,8 +118,7 @@ fn thickened_plate_with_cutouts_matches_fixture() {
                 path
             )
         });
-        let expected: BrepFixture =
-            serde_json::from_str(&json).expect("parse fixture");
+        let expected: BrepFixture = serde_json::from_str(&json).expect("parse fixture");
         assert_fixture_equals(&expected.solids, &solids);
     }
 }
@@ -126,12 +129,7 @@ fn solid_to_fixture(name: &str, solid: &Solid) -> BrepSolid {
         .vertices()
         .iter()
         .enumerate()
-        .map(|(idx, v)| {
-            (
-                idx,
-                [v.position().x, v.position().y, v.position().z],
-            )
-        })
+        .map(|(idx, v)| (idx, [v.position().x, v.position().y, v.position().z]))
         .collect();
 
     indexed_vertices.sort_by(|a, b| {
@@ -287,21 +285,18 @@ fn assert_fixture_equals(expected: &[BrepSolid], actual: &[BrepSolid]) {
             e.name
         );
         assert_eq!(
-            e.expected.face_count,
-            a.expected.face_count,
+            e.expected.face_count, a.expected.face_count,
             "face count expectation mismatch for {}",
             e.name
         );
         assert_eq!(
-            e.expected.vertex_count,
-            a.expected.vertex_count,
+            e.expected.vertex_count, a.expected.vertex_count,
             "vertex count expectation mismatch for {}",
             e.name
         );
         for dim in 0..3 {
             assert!(
-                (e.expected.bounding_box_min[dim] - a.expected.bounding_box_min[dim]).abs()
-                    <= 1e-9,
+                (e.expected.bounding_box_min[dim] - a.expected.bounding_box_min[dim]).abs() <= 1e-9,
                 "{} bounding box min component {} mismatch ({} vs {})",
                 e.name,
                 dim,
@@ -309,8 +304,7 @@ fn assert_fixture_equals(expected: &[BrepSolid], actual: &[BrepSolid]) {
                 a.expected.bounding_box_min[dim]
             );
             assert!(
-                (e.expected.bounding_box_max[dim] - a.expected.bounding_box_max[dim]).abs()
-                    <= 1e-9,
+                (e.expected.bounding_box_max[dim] - a.expected.bounding_box_max[dim]).abs() <= 1e-9,
                 "{} bounding box max component {} mismatch ({} vs {})",
                 e.name,
                 dim,
