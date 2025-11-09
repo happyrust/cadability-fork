@@ -139,6 +139,76 @@ fn periodic_bspline_surface_wraps_parameter() {
 }
 
 #[test]
+fn periodic_bspline_surface_periodic_v_derivatives() {
+    let knots_u = knot_vec(&[0.0, 1.0], &[2, 2]);
+    let knots_v = knot_vec(&[0.0, 1.0], &[2, 3]);
+    let surface = BsplineSurface::new(
+        vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.1),
+            Point3::new(0.0, 2.0, 0.2),
+            Point3::new(1.0, 0.0, 0.3),
+            Point3::new(1.0, 1.0, 0.4),
+            Point3::new(1.0, 2.0, 0.5),
+        ],
+        2,
+        3,
+        None,
+        knots_u,
+        knots_v,
+        1,
+        1,
+        false,
+        true,
+    )
+    .expect("构造 periodic v 曲面");
+
+    let base_uv = Point2::new(0.25, 0.25);
+    let wrapped_uv = Point2::new(0.25, 1.25);
+    let eval_base = surface.evaluate(base_uv);
+    let eval_wrapped = surface.evaluate(wrapped_uv);
+    assert_abs_diff_eq!(eval_base.x, eval_wrapped.x, epsilon = 1e-9);
+    assert_abs_diff_eq!(eval_base.y, eval_wrapped.y, epsilon = 1e-9);
+    assert_abs_diff_eq!(eval_base.z, eval_wrapped.z, epsilon = 1e-9);
+
+    let deriv_base = surface.derivatives(base_uv);
+    let deriv_wrapped = surface.derivatives(wrapped_uv);
+    assert_vec3_close(deriv_base.du, deriv_wrapped.du);
+    assert_vec3_close(deriv_base.dv, deriv_wrapped.dv);
+}
+
+#[test]
+fn periodic_bspline_surface_dual_direction_derivatives() {
+    let knots = knot_vec(&[0.0, 1.0], &[3, 3]);
+    let control = vec![
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(0.0, 1.0, 0.3),
+        Point3::new(0.0, 2.0, 0.1),
+        Point3::new(1.0, 0.0, 0.5),
+        Point3::new(1.0, 1.0, 0.6),
+        Point3::new(1.0, 2.0, 0.2),
+        Point3::new(2.0, 0.0, 0.3),
+        Point3::new(2.0, 1.0, 0.1),
+        Point3::new(2.0, 2.0, 0.0),
+    ];
+    let surface = BsplineSurface::new(control, 3, 3, None, knots.clone(), knots, 2, 2, true, true)
+        .expect("构造双周期曲面");
+
+    let uv = Point2::new(0.3, 0.4);
+    let wrapped = Point2::new(1.3, 1.4);
+    let base_point = surface.evaluate(uv);
+    let wrapped_point = surface.evaluate(wrapped);
+    assert_abs_diff_eq!(base_point.x, wrapped_point.x, epsilon = 1e-9);
+    assert_abs_diff_eq!(base_point.y, wrapped_point.y, epsilon = 1e-9);
+    assert_abs_diff_eq!(base_point.z, wrapped_point.z, epsilon = 1e-9);
+
+    let base_deriv = surface.derivatives(uv);
+    let wrapped_deriv = surface.derivatives(wrapped);
+    assert_vec3_close(base_deriv.du, wrapped_deriv.du);
+    assert_vec3_close(base_deriv.dv, wrapped_deriv.dv);
+}
+
+#[test]
 fn periodic_bspline_interpolation_closes_loop() {
     let points = vec![
         Point3::new(0.0, 0.0, 0.0),

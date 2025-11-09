@@ -16,8 +16,8 @@
  - [x] 实现周期性曲线的平面偏移 (`planar_offset`)（通过控制点沿法向偏移并复用原始 knot/periodic flag）
  - [x] 实现周期性曲线的插值算法（`interpolate_points` 支持 `closed` 并返回周期曲线）
  - [x] 实现高阶导数计算 (2阶及以上)
- - [ ] 实现周期性 B-spline 曲面的求值与导数（已启动需求梳理与参数 wrap 设计，可直接在现有辅助函数上继续拓展）
-- [ ] 添加单元测试验证周期性边界条件
+ - [x] 实现周期性 B-spline 曲面的求值与导数（通过 wrap 辅助函数完成 u/v 周期 evaluate/derivatives，并补充多方向边界测试）
+ - [x] 添加单元测试验证周期性边界条件（新增曲线/曲面 wrap 和导数一致性测试）
 
 **验收**: `cargo test --lib geometry::bspline` 全部通过，无 `todo!()` panic
 
