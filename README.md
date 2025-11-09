@@ -32,3 +32,9 @@ License: CADability uses some open source code copied into it source code:
 CADability uses  MathNet: http://github.com/mathnet/mathnet-numerics
 
 CADability itself is provided under the MIT license
+
+## fastcad-rs subtree sync
+
+If you work on the Rust subtree `fastcad-rs/` and need to keep it in sync with the standalone repo `happyrust/fastcad-rs`:
+- One-liner script: `bash scripts/sync-fastcad-only.sh`
+- Full instructions: see `fastcad-rs/docs/porting.md` → “子树仓库同步流程（fastcad-only）”.
