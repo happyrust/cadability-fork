@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - boolean_union 现在会基于包围盒去重（dedup_solids_by_bbox），避免 plane-split 组合差集/交集时产生重复碎片
 - create_plane_faces_from_loops / create_curved_faces_from_loops 现在会对重复的环签名去重，避免 plane-split 在同一平面生成重复碎片
 - tests/general_boolean.rs::test_plane_cylinder_intersection_end_to_end - 新增平面×圆柱交线端到端回归，分别检验平行轴线与倾斜面 (椭圆+圆) 场景，并引入 `tests/fixtures/plane_cylinder_intersection.json` 作为期望线段数量基线
+- tests/general_boolean.rs::thickened_conical_difference - 新增平面差圆锥回归，验证 `subtract_polyhedral` 在圆锥壳裁剪上的片段计数与基线 `tests/fixtures/conical_shell_difference.json`
 - .github/workflows/fastcad-rs.yml - 基于 GitHub Actions 的 nightly CI，执行 `cargo fmt` 与 `cargo test`
 - docs/dotnet_integration_contract.md - 定义 Rust ↔ .NET 的 FFI 契约草案
 - FastCAD.RustBridge (.NET) - 新增 `IRustKernel`/`RustSolidHandle` 包装，封装 FFI 的版本查询、AABB 构造、布尔运算与点内测试

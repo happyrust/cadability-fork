@@ -12,8 +12,8 @@ use fastcad_core::{
     tolerance::Tolerance,
     ParametricSurface, PlaneSurface,
 };
-use serde::Deserialize;
-use std::{cmp::Ordering, fs, path::PathBuf};
+use serde::{Deserialize, Serialize};
+use std::{cmp::Ordering, env, fs, path::PathBuf};
 
 fn overall_bbox(solids: &[Solid]) -> Option<(Point3, Point3)> {
     let mut min = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
@@ -80,6 +80,30 @@ fn build_cylindrical_patch_solid(radius: f64, height: f64, angle: f64, thickness
     shell
         .thicken(0.0, thickness)
         .expect("thicken cylindrical patch")
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ConicalDifferenceFixture {
+    fragments: Vec<BoundingBox>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+struct BoundingBox {
+    min: [f64; 3],
+    max: [f64; 3],
+}
+
+fn conical_difference_fixture_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/conical_shell_difference.json")
+}
+
+fn solid_bounding_box(solid: &Solid) -> BoundingBox {
+    let (min, max) = solid.bounding_box();
+    BoundingBox {
+        min: [min.x, min.y, min.z],
+        max: [max.x, max.y, max.z],
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -223,6 +247,74 @@ fn test_plane_cylinder_intersection_end_to_end() {
         fixture.oblique.segments,
         "oblique slice should produce sampled ellipse segments"
     );
+}
+
+#[test]
+fn thickened_conical_difference() {
+    let tol = Tolerance::default();
+
+    let base_box =
+        Solid::axis_aligned_box(Point3::new(-2.0, -2.0, -1.0), Point3::new(2.0, 2.0, 1.5))
+            .expect("base box");
+    let cone_solid = build_conical_patch_solid(
+        1.0,
+        1.5,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::FRAC_PI_6,
+        0.1,
+    );
+
+    let fragments = subtract_polyhedral(&base_box, &cone_solid, tol.clone());
+    assert!(
+        fragments.len() >= 1,
+        "subtract should return at least one fragment"
+    );
+
+    let mut actual: Vec<BoundingBox> = fragments.iter().map(solid_bounding_box).collect();
+    actual.sort_by(|lhs, rhs| {
+        lhs.min[0]
+            .partial_cmp(&rhs.min[0])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let fixture_path = conical_difference_fixture_path();
+    if env::var("FASTCAD_UPDATE_BASELINES").is_ok() {
+        let fixture = ConicalDifferenceFixture {
+            fragments: actual.clone(),
+        };
+        let json =
+            serde_json::to_string_pretty(&fixture).expect("serialize conical difference fixture");
+        fs::write(&fixture_path, json).expect("write conical difference fixture");
+    } else {
+        let json = fs::read_to_string(&fixture_path).expect("read conical difference fixture");
+        let expected: ConicalDifferenceFixture =
+            serde_json::from_str(&json).expect("deserialize conical fixture");
+        assert_eq!(
+            expected.fragments.len(),
+            actual.len(),
+            "fragment count mismatch"
+        );
+        for (exp, act) in expected.fragments.iter().zip(actual.iter()) {
+            for (idx, (&e, &a)) in exp.min.iter().zip(act.min.iter()).enumerate() {
+                assert!(
+                    (e - a).abs() <= 1e-9,
+                    "min[{}] mismatch: expected {} vs actual {}",
+                    idx,
+                    e,
+                    a
+                );
+            }
+            for (idx, (&e, &a)) in exp.max.iter().zip(act.max.iter()).enumerate() {
+                assert!(
+                    (e - a).abs() <= 1e-9,
+                    "max[{}] mismatch: expected {} vs actual {}",
+                    idx,
+                    e,
+                    a
+                );
+            }
+        }
+    }
 }
 
 #[test]

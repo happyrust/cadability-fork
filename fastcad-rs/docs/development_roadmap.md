@@ -32,9 +32,9 @@
 - [x] 创建基线文件 `tests/fixtures/plane_cylinder_intersection.json`（记录期望的线段数量）
 
 #### 2.2 圆锥差集与混合壳差集
-- [ ] 扩展 `subtract_polyhedral` 支持圆锥差集基线
-- [ ] 新增 `thickened_conical_difference` 测试
-- [ ] 创建基线 `tests/fixtures/conical_shell_difference.json`
+- [x] 扩展 `subtract_polyhedral` 支持圆锥差集基线
+- [x] 新增 `thickened_conical_difference` 测试，并对比 `tests/fixtures/conical_shell_difference.json`
+- [x] 创建基线 `tests/fixtures/conical_shell_difference.json`
 - [ ] 补充 NURBS 壳差集基线 (可选)
 
 #### 2.3 B-Spline 曲面裁剪管线设计
