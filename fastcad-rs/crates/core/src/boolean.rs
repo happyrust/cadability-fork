@@ -8,7 +8,7 @@ use crate::{
         line::Line, plane::PlaneSurface,
     },
     math::{normalize_or_zero, Point2, Point3, Vector3},
-    tolerance::Tolerance,
+    tolerance::{SurfaceKind, Tolerance},
     ParametricSurface,
 };
 use std::collections::{HashMap, HashSet};
@@ -732,32 +732,34 @@ pub fn intersect_faces_detail(
     );
     let mut fallback_loops = build_face_loops_from_segments(&segments, tol.distance);
     dedup_face_loops(&mut fallback_loops, tol.distance);
+    let face_a_tol = tolerance_for_face(shell_a.face(face_a).surface(), tol);
+    let face_b_tol = tolerance_for_face(shell_b.face(face_b).surface(), tol);
     let initial_loops_a =
-        classify_loops_for_face(&loops3d, shell_a, face_a, tol).unwrap_or_default();
+        classify_loops_for_face(&loops3d, shell_a, face_a, face_a_tol).unwrap_or_default();
     let initial_loops_b =
-        classify_loops_for_face(&loops3d, shell_b, face_b, tol).unwrap_or_default();
+        classify_loops_for_face(&loops3d, shell_b, face_b, face_b_tol).unwrap_or_default();
     let loops_on_face_a = if initial_loops_a.is_empty() {
         fallback_loops.clone()
     } else {
         initial_loops_a
     };
     let mut loops_on_face_a = loops_on_face_a;
-    dedup_face_loops(&mut loops_on_face_a, tol.distance);
+    dedup_face_loops(&mut loops_on_face_a, face_a_tol.distance);
     let loops_on_face_b = if initial_loops_b.is_empty() {
         fallback_loops
     } else {
         initial_loops_b
     };
     let loops_on_face_a =
-        filter_loops_against_boundary(loops_on_face_a, shell_a, face_a, tol.distance);
+        filter_loops_against_boundary(loops_on_face_a, shell_a, face_a, face_a_tol.distance);
     let loops_on_face_b =
-        filter_loops_against_boundary(loops_on_face_b, shell_b, face_b, tol.distance);
+        filter_loops_against_boundary(loops_on_face_b, shell_b, face_b, face_b_tol.distance);
     let mut loops_on_face_b = loops_on_face_b;
-    dedup_face_loops(&mut loops_on_face_b, tol.distance);
+    dedup_face_loops(&mut loops_on_face_b, face_b_tol.distance);
     let projection_face_a =
-        face_projection_with_intersections(shell_a, face_a, &loops_on_face_a, tol);
+        face_projection_with_intersections(shell_a, face_a, &loops_on_face_a, face_a_tol);
     let projection_face_b =
-        face_projection_with_intersections(shell_b, face_b, &loops_on_face_b, tol);
+        face_projection_with_intersections(shell_b, face_b, &loops_on_face_b, face_b_tol);
     Some(FaceIntersectionDetail {
         segments,
         loops_on_face_a,
@@ -870,6 +872,20 @@ fn operation_clip_mode(
             }
         }
     }
+}
+
+fn tolerance_for_face(surface: &FaceSurface, base: Tolerance) -> Tolerance {
+    let kind = match surface {
+        FaceSurface::Plane(_) => SurfaceKind::Plane,
+        FaceSurface::Cylindrical(_) => SurfaceKind::Cylindrical,
+        FaceSurface::Conical(_) => SurfaceKind::Conical,
+        FaceSurface::Bspline(_) => SurfaceKind::Bspline,
+    };
+    let preset = Tolerance::for_surface_kind(kind);
+    Tolerance::with_values(
+        preset.distance.max(base.distance),
+        preset.angle.max(base.angle),
+    )
 }
 
 /// 收集两个壳体之间平面面片的交线细节。
@@ -4412,6 +4428,22 @@ pub fn boolean_operation(
     operation: BooleanOperation,
     tol: Tolerance,
 ) -> Result<Vec<Solid>, KernelError> {
+    let shell_a = a.primary_shell();
+    let shell_b = b.primary_shell();
+    let report_a = shell_a.validate();
+    let report_b = shell_b.validate();
+    if !report_a.is_valid() {
+        for error in &report_a.errors {
+            eprintln!("shell_a validation error: {}", error);
+        }
+        return Err(KernelError::Topology("shell_a validation failed"));
+    }
+    if !report_b.is_valid() {
+        for error in &report_b.errors {
+            eprintln!("shell_b validation error: {}", error);
+        }
+        return Err(KernelError::Topology("shell_b validation failed"));
+    }
     match operation {
         BooleanOperation::Union => boolean_union(a, b, tol),
         BooleanOperation::Intersection => boolean_intersection(a, b, tol),

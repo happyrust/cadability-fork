@@ -82,12 +82,13 @@
 
 2. **容差策略重构**
    - [ ] 统一 `near_eq_point/edge/normal` 阈值来源
-   - [ ] 面型特化 (平面 1e-9, 圆柱 1e-8, NURBS 1e-7)
+   - [x] 面型特化 (平面/圆柱/圆锥/B-spline) 容差配置，由 `Tolerance::for_surface_kind` 提供不同阈值
    - [ ] 移除魔法常量，全局配置
 
 3. **Shell 校验钩子**
-   - [ ] `Shell::validate()` 返回 `ValidationReport`
-   - [ ] 集成到 `cargo test --test topology_validate`
+   - [x] `Shell::validate()` 返回 `ValidationReport`（新增 `ShellValidationReport`、包含 `HalfEdge/Face` 范围检查）
+   - [x] 集成到 `cargo test --test topology_validate`（已添加 `Shell::validate` 针对无效半边/顶点引用的单元测试）
+   - [x] 调用 `Shell::validate()` 作为布尔运算前置校验，减少受损拓扑导致的剪裁错误
 
 **风险**: 需重构现有布尔测试，预留 2 天迁移窗口
 

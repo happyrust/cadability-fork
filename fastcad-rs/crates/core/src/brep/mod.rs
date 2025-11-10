@@ -328,6 +328,32 @@ pub struct Shell {
     edge_lookup: HashMap<(usize, usize), HalfEdgeHandle>,
 }
 
+/// `Shell` 拓扑验证结果，用于诊断半边/边/面的一致性。
+#[derive(Debug, Default)]
+pub struct ShellValidationReport {
+    /// 收集的错误信息；若非空则表明拓扑校验失败。
+    pub errors: Vec<String>,
+    /// 可选的警告信息，提示潜在的边界/半边问题。
+    pub warnings: Vec<String>,
+}
+
+impl ShellValidationReport {
+    /// 是否未发现致命错误。
+    pub fn is_valid(&self) -> bool {
+        self.errors.is_empty()
+    }
+
+    /// 记录一条拓扑错误。
+    pub fn push_error(&mut self, message: impl Into<String>) {
+        self.errors.push(message.into());
+    }
+
+    /// 记录一条拓扑警告（非致命）。
+    pub fn push_warning(&mut self, message: impl Into<String>) {
+        self.warnings.push(message.into());
+    }
+}
+
 impl Shell {
     /// 创建空壳体。
     pub fn new() -> Self {
@@ -365,6 +391,70 @@ impl Shell {
             .iter()
             .enumerate()
             .map(|(idx, face)| (FaceHandle(idx), face))
+    }
+
+    /// 验证 `Shell` 拓扑（半边连通性、顶点/面引用是否越界）。
+    pub fn validate(&self) -> ShellValidationReport {
+        let mut report = ShellValidationReport::default();
+        let half_edges_len = self.half_edges.len();
+        for (idx, he) in self.half_edges.iter().enumerate() {
+            if he.origin.0 >= self.vertices.len() {
+                report.push_error(format!(
+                    "half edge {} references unknown origin vertex {}",
+                    idx, he.origin.0
+                ));
+            }
+            if he.next.0 >= half_edges_len {
+                report.push_error(format!(
+                    "half edge {} has invalid next index {}",
+                    idx, he.next.0
+                ));
+            }
+            if he.prev.0 >= half_edges_len {
+                report.push_error(format!(
+                    "half edge {} has invalid prev index {}",
+                    idx, he.prev.0
+                ));
+            }
+            match he.twin {
+                Some(twin) => {
+                    if twin.0 >= half_edges_len {
+                        report
+                            .push_error(format!("half edge {} twin {} out of bounds", idx, twin.0));
+                    }
+                }
+                None => {
+                    report.push_warning(format!("half edge {} missing twin", idx));
+                }
+            }
+            if he.edge.0 >= self.edges.len() {
+                report.push_error(format!(
+                    "half edge {} references unknown edge {}",
+                    idx, he.edge.0
+                ));
+            }
+        }
+        for (idx, vertex) in self.vertices.iter().enumerate() {
+            if let Some(handle) = vertex.half_edge {
+                if handle.0 >= half_edges_len {
+                    report.push_error(format!(
+                        "vertex {} references invalid half edge {}",
+                        idx, handle.0
+                    ));
+                }
+            } else {
+                report.push_warning(format!("vertex {} is isolated", idx));
+            }
+        }
+        for (face_handle, face) in self.faces() {
+            if face.half_edge.0 >= half_edges_len {
+                report.push_error(format!(
+                    "face {:?} loop handle {} exceeds half edge bounds",
+                    face_handle, face.half_edge.0
+                ));
+            }
+        }
+        report
     }
 
     /// 半边列表。
@@ -1850,6 +1940,43 @@ mod tests {
         shell.add_face_from_loop(&[v1, v2, v6, v5], right).unwrap();
 
         shell
+    }
+
+    #[test]
+    fn shell_validate_reports_invalid_half_edge_indices() {
+        let mut shell = square_shell();
+        let invalid_handle = HalfEdgeHandle(shell.half_edges.len());
+        shell.half_edges[0].next = invalid_handle;
+        let report = shell.validate();
+        assert!(
+            !report.is_valid(),
+            "validation should fail when half-edge next is out of bounds"
+        );
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|msg| msg.contains("invalid next index")),
+            "error should mention invalid next index"
+        );
+    }
+
+    #[test]
+    fn shell_validate_reports_invalid_vertex_reference() {
+        let mut shell = square_shell();
+        shell.vertices[0].half_edge = Some(HalfEdgeHandle(shell.half_edges.len()));
+        let report = shell.validate();
+        assert!(
+            !report.is_valid(),
+            "validation should fail when vertex references missing half-edge"
+        );
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|msg| msg.contains("vertex 0 references invalid half edge")),
+            "error should mention invalid half-edge reference"
+        );
     }
 
     #[test]

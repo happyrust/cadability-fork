@@ -63,6 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 改进代码格式和结构
 - 扩展布尔运算测试覆盖率
 - boolean::build_face_loops_from_segments 现在根据 segments 生成闭合的 `FaceIntersectionLoop`、合并近邻点，并作为 plane-split 的 fallback，确保 `FaceSplitRecord` 始终提供真实闭合环，行为与 C# `splitEdges/combineVertices` 保持一致
+- boolean::collect_plane_face_intersections / boolean::intersect_faces_detail 现在会根据面类型（平面/圆柱/圆锥/样条）选择专用容差（`Tolerance::for_surface_kind`）并过滤掉与已有边重复的环，保证 plane-split 操作在多类型曲面上保持一致性
+- boolean::collect_plane_face_intersections 现在会在记录中去重重复交线对并过滤与当前面已有边相同的环，同时 `boolean_operation` 在切分前调用 `Shell::validate()`（`ShellValidationReport` + 单测）作为拓扑门槛，避免 plane-split 重建重复边
 
 ### Fixed
 - 优化差集结果的体素合并策略

@@ -4,6 +4,19 @@ use crate::math::{Point2, Point3, Vector2, Vector3};
 use serde::{Deserialize, Serialize};
 
 /// CAD 运算使用的统一容差。
+/// 面型分类，用于指定不同的容差策略。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub enum SurfaceKind {
+    /// 平面。
+    Plane,
+    /// 圆柱面。
+    Cylindrical,
+    /// 圆锥面。
+    Conical,
+    /// B-Spline/NURBS。
+    Bspline,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct Tolerance {
     /// 距离容差，单位：模型单位。
@@ -24,6 +37,24 @@ impl Tolerance {
     /// 创建自定义容差。
     pub fn with_values(distance: f64, angle: f64) -> Self {
         Self { distance, angle }
+    }
+
+    /// 返回针对不同面型的基础容差。
+    pub fn for_surface_kind(kind: SurfaceKind) -> Self {
+        match kind {
+            SurfaceKind::Plane => Self::with_values(1e-9, 1e-9),
+            SurfaceKind::Cylindrical => Self::with_values(1e-8, 1e-8),
+            SurfaceKind::Conical => Self::with_values(5e-9, 2e-8),
+            SurfaceKind::Bspline => Self::with_values(1e-7, 5e-8),
+        }
+    }
+
+    /// 基于现有容差创建乘数缩放版本。
+    pub fn scaled(self, distance_mul: f64, angle_mul: f64) -> Self {
+        Self {
+            distance: self.distance * distance_mul,
+            angle: self.angle * angle_mul,
+        }
     }
 
     /// 距离比较：`|a-b| <= distance`。
