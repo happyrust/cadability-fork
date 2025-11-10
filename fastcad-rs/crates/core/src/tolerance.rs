@@ -18,6 +18,7 @@ pub enum SurfaceKind {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+/// CAD 运算中使用的容差配置，包含距离与角度两类阈值。
 pub struct Tolerance {
     /// 距离容差，单位：模型单位。
     pub distance: f64,
