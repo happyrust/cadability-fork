@@ -748,6 +748,10 @@ pub fn intersect_faces_detail(
     } else {
         initial_loops_b
     };
+    let loops_on_face_a =
+        filter_loops_against_boundary(loops_on_face_a, shell_a, face_a, tol.distance);
+    let loops_on_face_b =
+        filter_loops_against_boundary(loops_on_face_b, shell_b, face_b, tol.distance);
     let mut loops_on_face_b = loops_on_face_b;
     dedup_face_loops(&mut loops_on_face_b, tol.distance);
     let projection_face_a =
@@ -4631,6 +4635,84 @@ fn dedup_face_loops(loops: &mut Vec<FaceIntersectionLoop>, tol: f64) {
         let signature = normalized_loop_signature(&loop_info.points, tol);
         seen.insert((signature, loop_info.is_hole))
     });
+}
+
+fn ordered_pair(a: Point3, b: Point3) -> (Point3, Point3) {
+    match (
+        (a.x, a.y, a.z).partial_cmp(&(b.x, b.y, b.z)).unwrap(),
+        (b.x, b.y, b.z).partial_cmp(&(a.x, a.y, a.z)).unwrap(),
+    ) {
+        (std::cmp::Ordering::Less, _) => (a, b),
+        (std::cmp::Ordering::Greater, _) => (b, a),
+        _ => (a, b),
+    }
+}
+
+fn segment_signature(a: Point3, b: Point3, tol: f64) -> Vec<i64> {
+    if tol <= 0.0 {
+        return Vec::new();
+    }
+    let scale = 1.0 / tol.max(1e-9);
+    let (first, second) = ordered_pair(a * scale, b * scale);
+    vec![
+        first.x.round() as i64,
+        first.y.round() as i64,
+        first.z.round() as i64,
+        second.x.round() as i64,
+        second.y.round() as i64,
+        second.z.round() as i64,
+    ]
+}
+
+fn loop_edge_signatures(points: &[Point3], tol: f64) -> Vec<Vec<i64>> {
+    if points.len() < 2 {
+        return Vec::new();
+    }
+    let mut sigs = Vec::new();
+    for window in points.windows(2) {
+        sigs.push(segment_signature(window[0], window[1], tol));
+    }
+    if let (Some(first), Some(last)) = (points.first(), points.last()) {
+        sigs.push(segment_signature(*last, *first, tol));
+    }
+    sigs
+}
+
+fn face_edge_signatures(shell: &Shell, face: FaceHandle, tol: f64) -> HashSet<Vec<i64>> {
+    let mut signatures = HashSet::new();
+    let handles = shell.face_loop(face);
+    for he in handles {
+        let start = shell.vertex_position(shell.half_edge(he).origin());
+        let next_handle = shell.half_edge(he).next();
+        let end = shell.vertex_position(shell.half_edge(next_handle).origin());
+        if (start - end).length_squared() <= tol * tol {
+            continue;
+        }
+        signatures.insert(segment_signature(start, end, tol));
+    }
+    signatures
+}
+
+fn filter_loops_against_boundary(
+    loops: Vec<FaceIntersectionLoop>,
+    shell: &Shell,
+    face: FaceHandle,
+    tol: f64,
+) -> Vec<FaceIntersectionLoop> {
+    if loops.is_empty() {
+        return loops;
+    }
+    let boundary = face_edge_signatures(shell, face, tol);
+    loops
+        .into_iter()
+        .filter(|loop_info| {
+            let edge_sigs = loop_edge_signatures(&loop_info.points, tol);
+            if edge_sigs.is_empty() {
+                return true;
+            }
+            !edge_sigs.iter().all(|sig| boundary.contains(sig))
+        })
+        .collect()
 }
 
 fn loops_signature(loops: &[FaceIntersectionLoop], tol: f64) -> Vec<i64> {
