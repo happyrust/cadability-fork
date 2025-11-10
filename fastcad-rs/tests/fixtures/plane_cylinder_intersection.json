@@ -1,8 +1,0 @@
-{
-  "parallel": {
-    "segments": 2
-  },
-  "oblique": {
-    "segments": 32
-  }
-}
