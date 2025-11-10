@@ -28,3 +28,7 @@ harness = false
 [[bench]]
 name = "spatial_index"
 harness = false
+
+[[example]]
+name = "cube_minus_cylinder"
+path = "examples/cube_minus_cylinder.rs"

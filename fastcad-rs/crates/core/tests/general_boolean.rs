@@ -9,6 +9,7 @@ use fastcad_core::{
     brep::{FaceHandle, FaceSurface, Shell, Solid},
     geometry::{conical::ConicalSurface, cylindrical::CylindricalSurface},
     math::{Matrix3, Point2, Point3, Vector3},
+    mesh::solid_to_obj,
     tolerance::Tolerance,
     ParametricSurface, PlaneSurface,
 };
@@ -80,6 +81,41 @@ fn build_cylindrical_patch_solid(radius: f64, height: f64, angle: f64, thickness
     shell
         .thicken(0.0, thickness)
         .expect("thicken cylindrical patch")
+}
+
+#[test]
+fn test_boolean_cube_minus_cylinder_exports_obj() {
+    let tol = Tolerance::default();
+    let cube = Solid::axis_aligned_box(Point3::new(-0.6, -0.6, -0.6), Point3::new(0.6, 0.6, 0.6))
+        .expect("cube solid");
+    let cylinder = build_cylindrical_patch_solid(0.25, 1.5, std::f64::consts::PI * 0.95, 0.2);
+    let result = boolean_difference(&cube, &cylinder, tol).expect("difference operation");
+    assert_eq!(result.len(), 1, "difference should return one solid");
+    let solid = &result[0];
+    let (min, max) = solid.bounding_box();
+    let expected_min = Point3::new(-0.6, -0.6, -0.6);
+    let expected_max = Point3::new(0.6, 0.6, 0.6);
+    assert!(
+        (min - expected_min).length() <= tol.distance * 3.0,
+        "difference bbox min should align with cube"
+    );
+    assert!(
+        (max - expected_max).length() <= tol.distance * 3.0,
+        "difference bbox max should align with cube"
+    );
+    let obj = solid_to_obj(solid, tol);
+    assert!(
+        obj.starts_with("# FastCAD OBJ export"),
+        "obj export header present"
+    );
+    assert!(
+        obj.contains("\nv "),
+        "obj output should contain vertex definitions"
+    );
+    assert!(
+        obj.contains("\nf "),
+        "obj output should contain face definitions"
+    );
 }
 
 #[derive(Debug, Serialize, Deserialize)]

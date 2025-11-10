@@ -109,11 +109,16 @@ pub fn shell_to_trimesh(shell: &Shell, tol: Tolerance) -> TriMesh {
             let p0 = positions[mapped[0]];
             let p1 = positions[mapped[1]];
             let p2 = positions[mapped[2]];
-            let normal = (p1 - p0).cross(p2 - p0);
-            normals[mapped[0]] += normal;
-            normals[mapped[1]] += normal;
-            normals[mapped[2]] += normal;
-            triangles.push(mapped);
+            let oriented = orient_triangle(mapped, p0, p1, p2, plane.normal());
+            let (i0, i1, i2) = (oriented[0], oriented[1], oriented[2]);
+            let o0 = positions[i0];
+            let o1 = positions[i1];
+            let o2 = positions[i2];
+            let normal = (o1 - o0).cross(o2 - o0);
+            normals[i0] += normal;
+            normals[i1] += normal;
+            normals[i2] += normal;
+            triangles.push(oriented);
         }
     }
 
@@ -185,11 +190,16 @@ pub fn face_to_trimesh(shell: &Shell, face: FaceHandle, tol: Tolerance) -> Optio
         let p0 = positions[mapped[0]];
         let p1 = positions[mapped[1]];
         let p2 = positions[mapped[2]];
-        let normal = (p1 - p0).cross(p2 - p0);
-        normals[mapped[0]] += normal;
-        normals[mapped[1]] += normal;
-        normals[mapped[2]] += normal;
-        triangles.push(mapped);
+        let oriented = orient_triangle(mapped, p0, p1, p2, plane.normal());
+        let (i0, i1, i2) = (oriented[0], oriented[1], oriented[2]);
+        let o0 = positions[i0];
+        let o1 = positions[i1];
+        let o2 = positions[i2];
+        let normal = (o1 - o0).cross(o2 - o0);
+        normals[i0] += normal;
+        normals[i1] += normal;
+        normals[i2] += normal;
+        triangles.push(oriented);
     }
 
     let normals = normals.into_iter().map(|n| normalize_or_zero(n)).collect();
@@ -199,6 +209,21 @@ pub fn face_to_trimesh(shell: &Shell, face: FaceHandle, tol: Tolerance) -> Optio
         normals,
         indices: triangles,
     })
+}
+
+fn orient_triangle(
+    indices: [usize; 3],
+    p0: Point3,
+    p1: Point3,
+    p2: Point3,
+    face_normal: Vector3,
+) -> [usize; 3] {
+    let tri_normal = (p1 - p0).cross(p2 - p0);
+    if face_normal.dot(tri_normal) < 0.0 {
+        [indices[0], indices[2], indices[1]]
+    } else {
+        indices
+    }
 }
 
 /// 将 `Solid` 中全部壳体转换为单一三角网格。
